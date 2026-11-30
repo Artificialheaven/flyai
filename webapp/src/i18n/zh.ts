@@ -735,6 +735,7 @@ export const zh = {
   // 设置中心：用量 / 模型 / 功能 / 用户 / 系统
   settingDialogAsideUsageOptionLabel: '用量信息',
   settingDialogAsideModelsOptionLabel: '模型',
+  settingDialogAsideLocalLlmOptionLabel: '本地模型',
   settingDialogAsideFeaturesOptionLabel: '功能',
   settingDialogAsideUsersOptionLabel: '用户管理',
   settingDialogAsideSystemOptionLabel: '系统默认值',

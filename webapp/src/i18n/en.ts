@@ -750,6 +750,7 @@ export const en = {
   roomMemberRemoveDesc: 'Remove "{name}"? Its DM and group window history is cleaned up per room rules.',
   settingDialogAsideUsageOptionLabel: 'Usage',
   settingDialogAsideModelsOptionLabel: 'Models',
+  settingDialogAsideLocalLlmOptionLabel: 'Local models',
   settingDialogAsideFeaturesOptionLabel: 'Features',
   settingDialogAsideUsersOptionLabel: 'Users',
   settingDialogAsideSystemOptionLabel: 'System defaults',

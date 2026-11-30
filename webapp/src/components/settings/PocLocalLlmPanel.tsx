@@ -23,10 +23,9 @@ import {
 } from '../../services/flyai/admin.js'
 import { useAuth } from '../../services/flyai/auth.js'
 import { Button } from '../base/Button.js'
-import { Modal } from '../base/Modal.js'
 import { Select } from '../base/Select.js'
 import { showToast } from '../base/toastState.js'
-import styles from './PocLocalLlmDialog.module.css'
+import styles from './PocLocalLlmPanel.module.css'
 
 const CONTEXTS = [16384, 32768, 65536, 131072, 262144]
 const KV_TYPES = [
@@ -63,13 +62,7 @@ const modelText = (model: LocalLlmModelState): string => {
   return parts.join(' · ')
 }
 
-export const PocLocalLlmDialog = ({
-  open,
-  onClose,
-}: {
-  open: boolean
-  onClose: () => void
-}) => {
+export const PocLocalLlmPanel = () => {
   const [state, setState] = useState<LocalLlmState | null>(null)
   const [catalog, setCatalog] = useState<LocalLlmCatalog | null>(null)
   const [selectedModel, setSelectedModel] = useState('')
@@ -88,13 +81,10 @@ export const PocLocalLlmDialog = ({
   }, [])
 
   useEffect(() => {
-    if (!open) {
-      return
-    }
     refresh()
     const timer = window.setInterval(refresh, 1000)
     return () => window.clearInterval(timer)
-  }, [open, refresh])
+  }, [refresh])
 
   useEffect(() => {
     if (!state) {
@@ -116,7 +106,7 @@ export const PocLocalLlmDialog = ({
     }
   }, [state?.source])
 
-  if (!open) {
+  if (!isPocLocalLlmSupported()) {
     return null
   }
 
@@ -210,7 +200,13 @@ export const PocLocalLlmDialog = ({
     )
 
   return (
-    <Modal title="本地模型" closable onClose={onClose} className={styles.main}>
+    <div className={styles.page}>
+      <div className={styles.header}>
+        <div className={styles.pageTitle}>本地模型</div>
+        <div className={styles.subtitle}>
+          按需下载引擎与模型，在本机运行；不会打进 APK。
+        </div>
+      </div>
       <div className={styles.body}>
         <div className={styles.notice}>
           引擎与模型按需下载，不会打进 APK。当前设备：{state?.soc || '未知'}
@@ -412,8 +408,6 @@ export const PocLocalLlmDialog = ({
           </details>
         ) : null}
       </div>
-    </Modal>
+    </div>
   )
 }
-
-export const isLocalLlmAvailable = isPocLocalLlmSupported

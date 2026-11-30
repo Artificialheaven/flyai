@@ -5,6 +5,7 @@ export type SettingsSection =
   | 'general'
   | 'usage'
   | 'models'
+  | 'local-llm'
   | 'features'
   | 'extensions'
   | 'memory'

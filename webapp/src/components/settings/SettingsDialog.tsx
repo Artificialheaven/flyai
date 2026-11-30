@@ -70,13 +70,9 @@ import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import { Select } from '../base/Select.js'
 import { showToast } from '../base/toastState.js'
-import {
-  getLocalLlmState,
-  isPocLocalLlmSupported,
-  type LocalLlmState,
-} from '../../services/pocLocalLlm.js'
+import { isPocLocalLlmSupported } from '../../services/pocLocalLlm.js'
 import { AfdianClaimCard } from './AfdianClaimCard.js'
-import { PocLocalLlmDialog } from './PocLocalLlmDialog.js'
+import { PocLocalLlmPanel } from './PocLocalLlmPanel.js'
 import { CdkRedeemField } from './CdkRedeemField.js'
 import { DeepSeekImportDialog } from './DeepSeekImportDialog.js'
 import { InvitePanel } from './InvitePanel.js'
@@ -113,6 +109,8 @@ const sections: {
   label: TranslationKey
   icon: ReactNode
   adminOnly?: boolean
+  /** 仅 all-in-one POC（原生桥可用）时显示 */
+  pocOnly?: boolean
 }[] = [
   {
     value: 'general',
@@ -128,6 +126,12 @@ const sections: {
     value: 'models',
     label: 'settingDialogAsideModelsOptionLabel',
     icon: <IconLibraryOutline16 />,
+  },
+  {
+    value: 'local-llm',
+    label: 'settingDialogAsideLocalLlmOptionLabel',
+    icon: <IconBoltOutline16 />,
+    pocOnly: true,
   },
   {
     value: 'features',
@@ -229,7 +233,10 @@ const SettingsContent = () => {
   const [section, setSection] = useState(() => useSettingsDialog.getState().section)
   const historyDelete = useHistoryDelete()
 
-  const visibleSections = sections.filter((item) => !item.adminOnly || isAdmin)
+  const visibleSections = sections.filter(
+    (item) =>
+      (!item.adminOnly || isAdmin) && (!item.pocOnly || isPocLocalLlmSupported())
+  )
   // 非管理员被指定到管理员分组时退回「通用」
   const active = visibleSections.some((item) => item.value === section) ? section : 'general'
 
@@ -263,6 +270,8 @@ const SettingsContent = () => {
         return <UsagePanel />
       case 'models':
         return <ModelsPanel />
+      case 'local-llm':
+        return <PocLocalLlmPanel />
       case 'features':
         return <FeaturesPanel />
       case 'extensions':
@@ -306,7 +315,6 @@ const SettingsContent = () => {
             <LocationSetting />
             <GitHubSetting />
             <PocUpdateSetting />
-            <PocLocalLlmSetting />
             <PocKeepAliveSetting />
           </>
         )
@@ -723,58 +731,6 @@ const PocUpdateSetting = () => {
       status={null}
       action={action}
     />
-  )
-}
-
-/** POC 本地模型：按需下载 llama.cpp/GGUF，并在本机原生跑 llama-server。 */
-const PocLocalLlmSetting = () => {
-  const [supported, setSupported] = useState(false)
-  const [state, setState] = useState<LocalLlmState | null>(null)
-  const [open, setOpen] = useState(false)
-
-  useEffect(() => {
-    const refresh = () => {
-      setSupported(isPocLocalLlmSupported())
-      setState(getLocalLlmState())
-    }
-    refresh()
-    const timer = window.setInterval(refresh, 2000)
-    return () => window.clearInterval(timer)
-  }, [])
-
-  if (!supported) {
-    return null
-  }
-
-  const installed = state?.models.filter((model) => model.installed).length ?? 0
-  let description = '按需下载 llama.cpp 与 GGUF 模型，在本机运行'
-  if (state?.running) {
-    description = `运行中 · ${state.device} · ${Math.round(state.ctx / 1024)}K · ${state.kvType}`
-  } else if (state?.engine.installed) {
-    description = installed > 0
-      ? `引擎已就绪，已下载 ${installed} 个模型`
-      : '引擎已安装，尚未下载模型'
-  }
-
-  return (
-    <>
-      <SettingCell
-        label="本地模型"
-        description={description}
-        status={null}
-        action={
-          <Button
-            variant="outlined"
-            size="m"
-            className={styles.cellButton}
-            onClick={() => setOpen(true)}
-          >
-            管理
-          </Button>
-        }
-      />
-      <PocLocalLlmDialog open={open} onClose={() => setOpen(false)} />
-    </>
   )
 }
 
