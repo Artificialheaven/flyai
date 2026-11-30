@@ -55,6 +55,12 @@ public class LocalLlmService extends Service {
     static final String EXTRA_MODEL_ID = "model_id";
     static final String EXTRA_CONFIG = "config";
 
+    /** 下载源：auto=源站失败再镜像；origin=只用源站；mirror=只用镜像站。 */
+    public static final String PREF_SOURCE = "local_llm_source";
+    public static final String SOURCE_AUTO = "auto";
+    public static final String SOURCE_ORIGIN = "origin";
+    public static final String SOURCE_MIRROR = "mirror";
+
     private static final String CHANNEL = "flyai_local_llm";
     private static final int NOTIFICATION_ID = 3001;
     private static final int PORT = 8080;
@@ -243,7 +249,7 @@ public class LocalLlmService extends Service {
         try {
             ensureSpace(ENGINE_SIZE);
             notifyText("正在下载 llama.cpp 引擎");
-            downloadToFile(ENGINE_URLS, archive, ENGINE_SIZE, ENGINE_SHA256, "llama.cpp 引擎");
+            downloadToFile(urlsFor(ENGINE_URLS), archive, ENGINE_SIZE, ENGINE_SHA256, "llama.cpp 引擎");
             notifyText("正在解压引擎");
             deleteRecursive(engineDir);
             engineDir.mkdirs();
@@ -294,13 +300,34 @@ public class LocalLlmService extends Service {
         try {
             ensureSpace(model.size);
             notifyText("正在下载 " + model.name);
-            downloadToFile(model.urls, dest, model.size, model.sha256, model.name);
+            downloadToFile(urlsFor(model.urls), dest, model.size, model.sha256, model.name);
             notifyText(model.name + " 下载完成");
         } finally {
             downloadKind = "";
             busy = false;
             writeState();
         }
+    }
+
+    private String downloadSource() {
+        String value = getSharedPreferences(BootService.PREFS_NAME, MODE_PRIVATE)
+                .getString(PREF_SOURCE, SOURCE_AUTO);
+        if (!SOURCE_ORIGIN.equals(value) && !SOURCE_MIRROR.equals(value)) {
+            return SOURCE_AUTO;
+        }
+        return value;
+    }
+
+    /** 按设置裁剪候选 URL：auto 依次尝试，origin/mirror 只保留对应那一项。 */
+    private String[] urlsFor(String[] urls) {
+        String source = downloadSource();
+        if (SOURCE_ORIGIN.equals(source) && urls.length > 0) {
+            return new String[]{urls[0]};
+        }
+        if (SOURCE_MIRROR.equals(source) && urls.length > 1) {
+            return new String[]{urls[1]};
+        }
+        return urls;
     }
 
     private void ensureSpace(long need) throws IOException {
@@ -624,6 +651,7 @@ public class LocalLlmService extends Service {
             out.put("soc", socModel());
             out.put("qualcomm", isQualcomm());
             out.put("v73", isV73());
+            out.put("source", downloadSource());
             out.put("busy", busy);
             out.put("error", lastError == null ? "" : lastError);
             out.put("freeBytes", llamaDir.getUsableSpace());

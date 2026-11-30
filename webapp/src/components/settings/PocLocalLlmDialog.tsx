@@ -8,10 +8,12 @@ import {
   getLocalLlmCatalog,
   getLocalLlmState,
   isPocLocalLlmSupported,
+  setLocalLlmSource,
   startLocalLlm,
   stopLocalLlm,
   type LocalLlmCatalog,
   type LocalLlmModelState,
+  type LocalLlmSource,
   type LocalLlmState,
 } from '../../services/pocLocalLlm.js'
 import {
@@ -36,6 +38,11 @@ const DEVICES = [
   { value: 'npu', label: '骁龙 NPU' },
   { value: 'opencl', label: 'Adreno GPU' },
   { value: 'cpu', label: 'CPU' },
+]
+const SOURCES: { value: LocalLlmSource; label: string }[] = [
+  { value: 'auto', label: '自动（源站失败再镜像）' },
+  { value: 'origin', label: '源站（GitHub / ModelScope）' },
+  { value: 'mirror', label: '镜像站（ghproxy / hf-mirror）' },
 ]
 
 const formatBytes = (bytes: number): string => {
@@ -70,6 +77,7 @@ export const PocLocalLlmDialog = ({
   const [kvType, setKvType] = useState('q8_0')
   const [device, setDevice] = useState<'auto' | 'npu' | 'opencl' | 'cpu'>('auto')
   const [threads, setThreads] = useState('4')
+  const [source, setSource] = useState<LocalLlmSource>('auto')
   const [adding, setAdding] = useState(false)
   const [pendingDelete, setPendingDelete] = useState('')
   const isAdmin = useAuth((store) => store.user?.role === 'admin')
@@ -102,6 +110,12 @@ export const PocLocalLlmDialog = ({
     }
   }, [state, selectedModel])
 
+  useEffect(() => {
+    if (state?.source) {
+      setSource(state.source)
+    }
+  }, [state?.source])
+
   if (!open) {
     return null
   }
@@ -109,6 +123,16 @@ export const PocLocalLlmDialog = ({
   const run = (result: { ok: boolean; error?: string }) => {
     if (!result.ok) {
       showToast(result.error || '操作失败')
+    }
+    refresh()
+  }
+
+  const changeSource = (value: string) => {
+    const next = value as LocalLlmSource
+    setSource(next)
+    const result = setLocalLlmSource(next)
+    if (!result.ok) {
+      showToast(result.error || '保存失败')
     }
     refresh()
   }
@@ -194,6 +218,23 @@ export const PocLocalLlmDialog = ({
           {state?.v73 ? ' · Hexagon v73（自动关闭 HMX）' : ''}
           {state?.freeBytes ? ` · 可用 ${formatBytes(state.freeBytes)}` : ''}
         </div>
+
+        <section className={styles.section}>
+          <div className={styles.row}>
+            <div className={styles.text}>
+              <div className={styles.title}>下载源</div>
+              <div className={styles.desc}>
+                源站：GitHub / ModelScope；镜像站：ghproxy / hf-mirror。下载已开始时切换在下次生效。
+              </div>
+            </div>
+            <Select
+              value={source}
+              options={SOURCES}
+              onChange={changeSource}
+              ariaLabel="下载源"
+            />
+          </div>
+        </section>
 
         <section className={styles.section}>
           <div className={styles.row}>

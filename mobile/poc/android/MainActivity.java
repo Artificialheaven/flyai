@@ -589,6 +589,16 @@ public class MainActivity extends Activity {
         }
     }
 
+    private String localLlmSource() {
+        String value = getSharedPreferences(BootService.PREFS_NAME, MODE_PRIVATE)
+                .getString(LocalLlmService.PREF_SOURCE, LocalLlmService.SOURCE_AUTO);
+        if (!LocalLlmService.SOURCE_ORIGIN.equals(value)
+                && !LocalLlmService.SOURCE_MIRROR.equals(value)) {
+            return LocalLlmService.SOURCE_AUTO;
+        }
+        return value;
+    }
+
     /** 本地模型 sidecar：下载/启停走 LocalLlmService，状态由服务写入 filesDir。 */
     private String startLocalLlm(String action, String modelId, String config) {
         try {
@@ -875,7 +885,23 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String localLlmState(String token) {
             if (!updateToken.equals(token)) return errorJson("forbidden");
-            return LocalLlmService.readState(getFilesDir()).toString();
+            JSONObject state = LocalLlmService.readState(getFilesDir());
+            try {
+                state.put("source", localLlmSource());
+            } catch (Exception ignored) {
+            }
+            return state.toString();
+        }
+
+        @JavascriptInterface
+        public String localLlmSetSource(String token, String source) {
+            if (!updateToken.equals(token)) return errorJson("forbidden");
+            if (!"auto".equals(source) && !"origin".equals(source) && !"mirror".equals(source)) {
+                return errorJson("bad source");
+            }
+            getSharedPreferences(BootService.PREFS_NAME, MODE_PRIVATE).edit()
+                    .putString(LocalLlmService.PREF_SOURCE, source).apply();
+            return "{\"ok\":true}";
         }
 
         /** 本地模型：内置目录（可下载的引擎与模型清单） */

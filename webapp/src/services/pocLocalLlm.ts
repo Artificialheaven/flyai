@@ -26,6 +26,8 @@ export type LocalLlmModelState = LocalLlmModelInfo & {
   progress: number
 }
 
+export type LocalLlmSource = 'auto' | 'origin' | 'mirror'
+
 export type LocalLlmState = {
   engine: LocalLlmEngineState
   models: LocalLlmModelState[]
@@ -38,6 +40,7 @@ export type LocalLlmState = {
   soc: string
   qualcomm: boolean
   v73: boolean
+  source?: LocalLlmSource
   busy: boolean
   error: string
   freeBytes: number
@@ -66,6 +69,7 @@ export type LocalLlmResult = { ok: boolean; error?: string }
 type Bridge = {
   localLlmState?: (token: string) => string
   localLlmCatalog?: (token: string) => string
+  localLlmSetSource?: (token: string, source: string) => string
   localLlmDownloadEngine?: (token: string) => string
   localLlmDownloadModel?: (token: string, modelId: string) => string
   localLlmStart?: (token: string, config: string) => string
@@ -136,6 +140,9 @@ const call = (name: keyof Bridge, ...args: string[]): LocalLlmResult => {
     return { ok: false, error: error instanceof Error ? error.message : String(error) }
   }
 }
+
+export const setLocalLlmSource = (source: LocalLlmSource): LocalLlmResult =>
+  call('localLlmSetSource', source)
 
 export const downloadLocalLlmEngine = (): LocalLlmResult => call('localLlmDownloadEngine')
 export const downloadLocalLlmModel = (modelId: string): LocalLlmResult =>

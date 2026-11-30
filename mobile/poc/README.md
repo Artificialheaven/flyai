@@ -45,6 +45,9 @@ APK 不内置大模型。设置 → 通用 → 本地模型里可以按需下载
 - `llama.cpp` 骁龙 Android 包（`b12859`，约 68 MB，含 CPU / OpenCL / Hexagon 后端）
 - Qwen3.5-0.8B / 2B 的 Q4_K_M GGUF（约 0.5 / 1.2 GB）
 
+下载源可在面板里选择：自动（源站失败再镜像）/ 源站（GitHub、ModelScope）/
+镜像站（ghproxy、hf-mirror）。下载已开始时切换在下次下载生效。
+
 文件都在应用私有目录 `filesDir/llama/`，卸载即清除、OTA 保留。下载完成后由
 `LocalLlmService` 以原生进程启动 `llama-server`（`127.0.0.1:8080`），FlyAI 用
 OpenAI 兼容接口接入；rootfs 里的 Python 不直接执行 bionic 二进制。
