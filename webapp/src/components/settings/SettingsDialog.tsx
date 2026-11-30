@@ -70,7 +70,13 @@ import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import { Select } from '../base/Select.js'
 import { showToast } from '../base/toastState.js'
+import {
+  getLocalLlmState,
+  isPocLocalLlmSupported,
+  type LocalLlmState,
+} from '../../services/pocLocalLlm.js'
 import { AfdianClaimCard } from './AfdianClaimCard.js'
+import { PocLocalLlmDialog } from './PocLocalLlmDialog.js'
 import { CdkRedeemField } from './CdkRedeemField.js'
 import { DeepSeekImportDialog } from './DeepSeekImportDialog.js'
 import { InvitePanel } from './InvitePanel.js'
@@ -300,6 +306,7 @@ const SettingsContent = () => {
             <LocationSetting />
             <GitHubSetting />
             <PocUpdateSetting />
+            <PocLocalLlmSetting />
             <PocKeepAliveSetting />
           </>
         )
@@ -716,6 +723,58 @@ const PocUpdateSetting = () => {
       status={null}
       action={action}
     />
+  )
+}
+
+/** POC 本地模型：按需下载 llama.cpp/GGUF，并在本机原生跑 llama-server。 */
+const PocLocalLlmSetting = () => {
+  const [supported, setSupported] = useState(false)
+  const [state, setState] = useState<LocalLlmState | null>(null)
+  const [open, setOpen] = useState(false)
+
+  useEffect(() => {
+    const refresh = () => {
+      setSupported(isPocLocalLlmSupported())
+      setState(getLocalLlmState())
+    }
+    refresh()
+    const timer = window.setInterval(refresh, 2000)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  if (!supported) {
+    return null
+  }
+
+  const installed = state?.models.filter((model) => model.installed).length ?? 0
+  let description = '按需下载 llama.cpp 与 GGUF 模型，在本机运行'
+  if (state?.running) {
+    description = `运行中 · ${state.device} · ${Math.round(state.ctx / 1024)}K · ${state.kvType}`
+  } else if (state?.engine.installed) {
+    description = installed > 0
+      ? `引擎已就绪，已下载 ${installed} 个模型`
+      : '引擎已安装，尚未下载模型'
+  }
+
+  return (
+    <>
+      <SettingCell
+        label="本地模型"
+        description={description}
+        status={null}
+        action={
+          <Button
+            variant="outlined"
+            size="m"
+            className={styles.cellButton}
+            onClick={() => setOpen(true)}
+          >
+            管理
+          </Button>
+        }
+      />
+      <PocLocalLlmDialog open={open} onClose={() => setOpen(false)} />
+    </>
   )
 }
 

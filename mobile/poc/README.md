@@ -38,6 +38,25 @@ OTA 签名：
 - CI 用 Secret `POC_OTA_SIGNING_KEY`（私钥 PEM 的 base64）签名；
 - 重新生成密钥后必须同步更新公钥并重打 APK。
 
+## 本地模型（按需下载）
+
+APK 不内置大模型。设置 → 通用 → 本地模型里可以按需下载：
+
+- `llama.cpp` 骁龙 Android 包（`b12859`，约 68 MB，含 CPU / OpenCL / Hexagon 后端）
+- Qwen3.5-0.8B / 2B 的 Q4_K_M GGUF（约 0.5 / 1.2 GB）
+
+文件都在应用私有目录 `filesDir/llama/`，卸载即清除、OTA 保留。下载完成后由
+`LocalLlmService` 以原生进程启动 `llama-server`（`127.0.0.1:8080`），FlyAI 用
+OpenAI 兼容接口接入；rootfs 里的 Python 不直接执行 bionic 二进制。
+
+默认参数：`-c 32768 -ctk q8_0 -ctv q8_0 -cram 512 --parallel 1 -dev HTP0 -ngl 99`。
+骁龙 v73（8s Gen 3 等）会自动加 `GGML_HEXAGON_NHMX=0` 规避 HMX 乱码；
+Qwen3.5 统一加 `GGML_HEXAGON_HOSTBUF=0`。长上下文可选 64K/128K/256K
+（256K 依赖 q8 KV；f16 在 2 GB NPU 内存上会映射失败）。
+
+新增 Android 代码需要完整 APK 构建（CI 里 `overlay_only=false`），仅前端/后端
+Python 改动继续走 overlay。
+
 ## 构建机架构说明
 
 - **APK 编译**不需要 ARM：x86_64 上 aapt2 是原生二进制，反而更简单；

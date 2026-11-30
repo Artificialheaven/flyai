@@ -589,6 +589,28 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 本地模型 sidecar：下载/启停走 LocalLlmService，状态由服务写入 filesDir。 */
+    private String startLocalLlm(String action, String modelId, String config) {
+        try {
+            Intent intent = new Intent(this, LocalLlmService.class);
+            intent.setAction(action);
+            if (modelId != null) {
+                intent.putExtra(LocalLlmService.EXTRA_MODEL_ID, modelId);
+            }
+            if (config != null) {
+                intent.putExtra(LocalLlmService.EXTRA_CONFIG, config);
+            }
+            if (Build.VERSION.SDK_INT >= 26) {
+                startForegroundService(intent);
+            } else {
+                startService(intent);
+            }
+            return "{\"ok\":true}";
+        } catch (Exception e) {
+            return errorJson(e.getMessage());
+        }
+    }
+
     private static String errorJson(String message) {
         JSONObject out = new JSONObject();
         try {
@@ -847,6 +869,56 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 return errorJson(e.getMessage());
             }
+        }
+
+        /** 本地模型：当前状态（引擎/模型安装、下载进度、运行状态、SoC/NPU 信息） */
+        @JavascriptInterface
+        public String localLlmState(String token) {
+            if (!updateToken.equals(token)) return errorJson("forbidden");
+            return LocalLlmService.readState(getFilesDir()).toString();
+        }
+
+        /** 本地模型：内置目录（可下载的引擎与模型清单） */
+        @JavascriptInterface
+        public String localLlmCatalog(String token) {
+            if (!updateToken.equals(token)) return errorJson("forbidden");
+            return LocalLlmService.catalogJson().toString();
+        }
+
+        @JavascriptInterface
+        public String localLlmDownloadEngine(String token) {
+            if (!updateToken.equals(token)) return errorJson("forbidden");
+            return startLocalLlm(LocalLlmService.ACTION_DOWNLOAD_ENGINE, null, null);
+        }
+
+        @JavascriptInterface
+        public String localLlmDownloadModel(String token, String modelId) {
+            if (!updateToken.equals(token)) return errorJson("forbidden");
+            return startLocalLlm(LocalLlmService.ACTION_DOWNLOAD_MODEL, modelId, null);
+        }
+
+        @JavascriptInterface
+        public String localLlmStart(String token, String config) {
+            if (!updateToken.equals(token)) return errorJson("forbidden");
+            return startLocalLlm(LocalLlmService.ACTION_START, null, config);
+        }
+
+        @JavascriptInterface
+        public String localLlmStop(String token) {
+            if (!updateToken.equals(token)) return errorJson("forbidden");
+            return startLocalLlm(LocalLlmService.ACTION_STOP, null, null);
+        }
+
+        @JavascriptInterface
+        public String localLlmCancel(String token) {
+            if (!updateToken.equals(token)) return errorJson("forbidden");
+            return startLocalLlm(LocalLlmService.ACTION_CANCEL, null, null);
+        }
+
+        @JavascriptInterface
+        public String localLlmDeleteModel(String token, String modelId) {
+            if (!updateToken.equals(token)) return errorJson("forbidden");
+            return startLocalLlm(LocalLlmService.ACTION_DELETE_MODEL, modelId, null);
         }
     }
 
