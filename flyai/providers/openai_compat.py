@@ -40,6 +40,27 @@ def _cached_tokens(usage: Dict) -> int:
     return max(0, hit)
 
 
+def _hoist_system_messages(messages: List[Dict]) -> List[Dict]:
+    """把散落的 system 消息合并到开头。
+
+    部分严格模板（Qwen 系等）要求 system 只能出现在第一条，遇到历史尾部的
+    LIVE_CTX/PHI/nudge 会直接 400。仅在提供商明确报错时作为回退使用，
+    宽松厂商仍保留原始顺序（利于前缀缓存）。
+    """
+    systems: List[str] = []
+    rest: List[Dict] = []
+    for msg in messages:
+        if msg.get("role") == "system":
+            content = msg.get("content")
+            if isinstance(content, str) and content.strip():
+                systems.append(content)
+            continue
+        rest.append(msg)
+    if not systems:
+        return messages
+    return [{"role": "system", "content": "\n\n".join(systems)}] + rest
+
+
 def _content_is_tool_echo(content: str, calls: List[ToolCall]) -> bool:
     """正文是否只是工具调用的回声（参数被厂商重复写进 content 的情况）。
 
@@ -169,6 +190,13 @@ class OpenAICompatProvider(BaseProvider):
             detail = (exc.detail or "").lower()
             if exc.status_code == 400 and "stream_options" in detail:
                 async for ev in self._run_stream(url, body, headers, False):
+                    yield ev
+            elif exc.status_code == 400 and "system" in detail and "beginning" in detail:
+                # Qwen 等严格模板：system 只能在开头。把尾部 LIVE_CTX/PHI
+                # 合并进首条 system 后重试一次；其他厂商仍走原始顺序。
+                body = dict(body)
+                body["messages"] = _hoist_system_messages(body.get("messages") or [])
+                async for ev in self._run_stream(url, body, headers, True):
                     yield ev
             elif exc.status_code == 400 and auto_reasoning and (
                     "thinking" in detail or "reasoning" in detail

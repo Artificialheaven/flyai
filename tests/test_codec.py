@@ -56,6 +56,24 @@ def test_openai_tool_role():
     assert tool == {"role": "tool", "tool_call_id": "c1", "content": "内容"}
 
 
+def test_openai_hoist_trailing_system():
+    from flyai.providers.openai_compat import _hoist_system_messages
+
+    msgs = [
+        {"role": "system", "content": "主系统"},
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "x"},
+        {"role": "system", "content": "尾部实时块"},
+    ]
+    out = _hoist_system_messages(msgs)
+    assert out[0] == {"role": "system", "content": "主系统\n\n尾部实时块"}
+    assert [m["role"] for m in out] == ["system", "user", "assistant"]
+
+    # 没有 system 时原样返回，不做任何改动
+    plain = [{"role": "user", "content": "hi"}]
+    assert _hoist_system_messages(plain) == plain
+
+
 def test_anthropic_system_extract_and_fold():
     system, body = _anthropic()._encode_request(_history())
     assert system == "你是助手"
