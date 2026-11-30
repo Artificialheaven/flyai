@@ -501,8 +501,14 @@ public class LocalLlmService extends Service {
         // 每次启动截断日志，失败时只回看本次
         pb.redirectOutput(ProcessBuilder.Redirect.to(logFile));
         File libDir = new File(engineRoot, "lib");
-        pb.environment().put("LD_LIBRARY_PATH", libDir.getAbsolutePath());
-        pb.environment().put("ADSP_LIBRARY_PATH", libDir.getAbsolutePath());
+        // libggml-opencl.so / libggml-hexagon.so 直接依赖 /vendor/lib64 下的
+        // libOpenCL.so、libcdsprpc.so；App 默认命名空间不会自动搜索 vendor，
+        // 必须显式加进 LD_LIBRARY_PATH（否则 exec 阶段就 CANNOT LINK）。
+        String libraryPath = libDir.getAbsolutePath()
+                + ":/vendor/lib64:/vendor/lib64/hw:/odm/lib64";
+        pb.environment().put("LD_LIBRARY_PATH", libraryPath);
+        pb.environment().put("ADSP_LIBRARY_PATH",
+                libDir.getAbsolutePath() + ":/vendor/lib64");
         pb.environment().put("GGML_HEXAGON_HOSTBUF", "0");
         if (isV73()) {
             pb.environment().put("GGML_HEXAGON_NHMX", "0");
