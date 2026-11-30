@@ -325,6 +325,8 @@ export type ProviderPayload = {
   /** 分组：留空=未分组；编辑时 undefined 保持原值 */
   group?: string
   params?: Record<string, unknown>
+  thinking_params?: Record<string, unknown>
+  thinking_off_params?: Record<string, unknown>
   vision?: boolean
   rate?: number | null
   /** null 保持原值；{} 关闭按 token 计费；对象为完整价格配置 */

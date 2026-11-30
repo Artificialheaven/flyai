@@ -22,6 +22,8 @@ import {
   updateProvider,
 } from '../../services/flyai/admin.js'
 import { useAuth } from '../../services/flyai/auth.js'
+import { setThinking, useSettings } from '../../services/settings.js'
+import { Toggle } from './admin/AdminCommon.js'
 import { Button } from '../base/Button.js'
 import { Select } from '../base/Select.js'
 import { showToast } from '../base/toastState.js'
@@ -74,6 +76,7 @@ export const PocLocalLlmPanel = () => {
   const [adding, setAdding] = useState(false)
   const [pendingDelete, setPendingDelete] = useState('')
   const isAdmin = useAuth((store) => store.user?.role === 'admin')
+  const thinking = useSettings((store) => store.thinking)
 
   const refresh = useCallback(() => {
     setState(getLocalLlmState())
@@ -149,21 +152,27 @@ export const PocLocalLlmPanel = () => {
     )
   }
 
+  const localProviderPayload = () => ({
+    id: LOCAL_LLM_PROVIDER_ID,
+    type: 'openai',
+    base_url: 'http://127.0.0.1:8080/v1',
+    api_key: 'local',
+    model: state?.modelId || 'local',
+    group: '本地',
+    params: { temperature: 0.7, max_tokens: 4096 },
+    // Qwen3.5 的聊天模板用 enable_thinking 控制是否输出思考块；
+    // 关闭思考由输入框/面板的“深度思考”开关触发 thinking_off_params。
+    thinking_params: { chat_template_kwargs: { enable_thinking: true } },
+    thinking_off_params: { chat_template_kwargs: { enable_thinking: false } },
+    vision: false,
+  })
+
   const addProvider = async () => {
     if (!state?.running || !state.modelId) {
       return
     }
     setAdding(true)
-    const payload = {
-      id: LOCAL_LLM_PROVIDER_ID,
-      type: 'openai',
-      base_url: 'http://127.0.0.1:8080/v1',
-      api_key: 'local',
-      model: state.modelId,
-      group: '本地',
-      params: { temperature: 0.7, max_tokens: 4096 },
-      vision: false,
-    }
+    const payload = localProviderPayload()
     try {
       try {
         await createProvider(payload)
@@ -179,6 +188,14 @@ export const PocLocalLlmPanel = () => {
       showToast(error instanceof Error ? error.message : String(error))
     } finally {
       setAdding(false)
+    }
+  }
+
+  const toggleThinking = (next: boolean) => {
+    setThinking(next)
+    if (isAdmin) {
+      // 已存在的本地 provider 顺手补上思考参数；尚未创建时忽略 404
+      void updateProvider(LOCAL_LLM_PROVIDER_ID, localProviderPayload()).catch(() => {})
     }
   }
 
@@ -398,6 +415,19 @@ export const PocLocalLlmPanel = () => {
               OpenAI 接口：{state?.endpoint}（只要 FlyAI 服务在本机，就能直接使用）
             </div>
           ) : null}
+        </section>
+
+        <section className={styles.section}>
+          <div className={styles.row}>
+            <div className={styles.text}>
+              <div className={styles.title}>深度思考</div>
+              <div className={styles.desc}>
+                关闭后请求会带 enable_thinking=false，下一次请求生效。
+                已经添加过本地模型时，切换开关会自动更新 provider；否则请先点“添加到模型列表”。
+              </div>
+            </div>
+            <Toggle checked={thinking} label="深度思考" onChange={toggleThinking} />
+          </div>
         </section>
 
         {state?.error ? <div className={styles.error}>{state.error}</div> : null}
