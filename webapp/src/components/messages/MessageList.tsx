@@ -55,6 +55,12 @@ export const MessageList = ({
   const stickyRef = useRef(true)
   const scrollTopRef = useRef(0)
   const restoreScrollRef = useRef<{ messageId: string; top: number } | null>(null)
+  /** 发送后把用户消息钉在视口顶部的锚点（内容索引）。 */
+  const anchorRef = useRef<{ index: number } | null>(null)
+  /** 用户主动滚动后，本轮生成不再自动滚动。 */
+  const followLockedRef = useRef(false)
+  const prevStreamingRef = useRef(streaming)
+  const lastSessionIdRef = useRef(session.id)
   const messages = getVisibleMessages(session)
   const [previousVersions, setPreviousVersions] = useState(() =>
     buildMessageVersions(session, new Map())
@@ -67,9 +73,25 @@ export const MessageList = ({
     setPreviousVersions(versions)
   }
   const lastMessageId = messages.at(-1)?.id
+  const pinAnchor = useCallback(() => {
+    const scroll = scrollRef.current
+    const content = contentRef.current
+    const anchor = anchorRef.current
+    if (!scroll || !content || !anchor) {
+      return
+    }
+    const el = content.children[anchor.index] as HTMLElement | undefined
+    if (!el) {
+      return
+    }
+    const top =
+      el.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop
+    scroll.scrollTop = Math.max(0, top)
+    scrollTopRef.current = scroll.scrollTop
+  }, [])
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current
-    if (el && stickyRef.current) {
+    if (el && stickyRef.current && !followLockedRef.current) {
       el.scrollTop = el.scrollHeight
       scrollTopRef.current = el.scrollTop
     }
@@ -82,29 +104,77 @@ export const MessageList = ({
     if (!content || !scroll) {
       return
     }
-    const observer = new ResizeObserver(scrollToBottom)
+    const observer = new ResizeObserver(() => {
+      if (anchorRef.current && !followLockedRef.current) {
+        pinAnchor()
+      } else {
+        scrollToBottom()
+      }
+    })
     observer.observe(content)
     observer.observe(scroll)
     return () => observer.disconnect()
-  }, [isMobile, scrollToBottom])
+  }, [isMobile, pinAnchor, scrollToBottom])
 
+  // 发送后把用户消息钉在视口顶部；用户主动滚动则交还控制权。
   // 切换版本后将选择器留在原位置，避免回答长短变化导致操作区跳出视口。
   useLayoutEffect(() => {
-    const anchor = restoreScrollRef.current
     const scroll = scrollRef.current
-    if (anchor && scroll) {
+    if (!scroll) {
+      return
+    }
+    const restore = restoreScrollRef.current
+    if (restore) {
       const switcher = scroll.querySelector<HTMLElement>(
-        `[data-message-version="${CSS.escape(anchor.messageId)}"]`
+        `[data-message-version="${CSS.escape(restore.messageId)}"]`
       )
       if (switcher) {
-        scroll.scrollTop += switcher.getBoundingClientRect().top - anchor.top
+        scroll.scrollTop += switcher.getBoundingClientRect().top - restore.top
       }
       restoreScrollRef.current = null
       return
     }
-    stickyRef.current = true
-    scrollToBottom()
-  }, [session.id, lastMessageId, scrollToBottom])
+    const sessionChanged = lastSessionIdRef.current !== session.id
+    lastSessionIdRef.current = session.id
+    const wasStreaming = prevStreamingRef.current
+    prevStreamingRef.current = streaming
+    if (sessionChanged) {
+      anchorRef.current = null
+      followLockedRef.current = false
+      stickyRef.current = true
+      scrollToBottom()
+      return
+    }
+    if (!streaming) {
+      anchorRef.current = null
+      followLockedRef.current = false
+      if (stickyRef.current) {
+        scrollToBottom()
+      }
+      return
+    }
+    if (followLockedRef.current) {
+      return
+    }
+    const last = messages.at(-1)
+    const prev = messages.at(-2)
+    const userIndex =
+      last?.role === 'user'
+        ? messages.length - 1
+        : last?.role === 'assistant' && prev?.role === 'user'
+          ? messages.length - 2
+          : -1
+    if (userIndex >= 0 && (userIndex !== anchorRef.current?.index || !wasStreaming)) {
+      anchorRef.current = { index: userIndex }
+      stickyRef.current = false
+      pinAnchor()
+      return
+    }
+    if (!anchorRef.current) {
+      stickyRef.current = true
+      scrollToBottom()
+    }
+  }, [session.id, lastMessageId, streaming, messages, pinAnchor, scrollToBottom])
 
   useEffect(closeSearchPanel, [session.id, lastMessageId])
 
@@ -127,12 +197,18 @@ export const MessageList = ({
     if (!el) {
       return
     }
-    if (stickyRef.current) {
+    if (anchorRef.current) {
+      pinAnchor()
+    } else if (stickyRef.current) {
       scrollToBottom()
     } else {
       el.scrollTop = scrollTopRef.current
     }
     const onScroll = () => {
+      if (anchorRef.current || followLockedRef.current) {
+        scrollTopRef.current = el.scrollTop
+        return
+      }
       const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < STICKY_THRESHOLD
       // 仅在用户向上滚动时停止跟随底部，布局或内容增高时保持跟随状态。
       if (nearBottom) {
@@ -142,9 +218,42 @@ export const MessageList = ({
       }
       scrollTopRef.current = el.scrollTop
     }
+    // 只有用户自己的滚动才打断锚定；程序滚动不会触发这些事件。
+    const interrupt = () => {
+      if (!anchorRef.current) {
+        return
+      }
+      anchorRef.current = null
+      followLockedRef.current = true
+      stickyRef.current = false
+    }
+    const onWheel = () => interrupt()
+    const onTouchMove = () => interrupt()
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target === el) {
+        interrupt()
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        ['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', ' '].includes(event.key)
+      ) {
+        interrupt()
+      }
+    }
     el.addEventListener('scroll', onScroll, { passive: true })
-    return () => el.removeEventListener('scroll', onScroll)
-  }, [isMobile, scrollToBottom])
+    el.addEventListener('wheel', onWheel, { passive: true })
+    el.addEventListener('touchmove', onTouchMove, { passive: true })
+    el.addEventListener('pointerdown', onPointerDown)
+    el.addEventListener('keydown', onKeyDown)
+    return () => {
+      el.removeEventListener('scroll', onScroll)
+      el.removeEventListener('wheel', onWheel)
+      el.removeEventListener('touchmove', onTouchMove)
+      el.removeEventListener('pointerdown', onPointerDown)
+      el.removeEventListener('keydown', onKeyDown)
+    }
+  }, [isMobile, pinAnchor, scrollToBottom])
 
   const lastIndex = messages.length - 1
   // 酒馆展示侧正则：按消息所属角色卡取脚本，缺省用会话当前角色的卡。

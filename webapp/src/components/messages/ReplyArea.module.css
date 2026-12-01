@@ -399,3 +399,42 @@
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* 思维链预览：默认只显示最后五行，向上渐隐提示还有内容 */
+.thinkingPreview {
+  max-height: 120px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  cursor: pointer;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* 行高 24px：五行正好 120px，压缩段间距避免一行被吃掉 */
+  & :global(.ds-markdown) {
+    line-height: 24px;
+  }
+
+  & :global(.ds-markdown-paragraph) {
+    margin: 0;
+  }
+}
+
+.thinkingPreviewFaded {
+  mask-image: linear-gradient(to bottom, transparent 0, #000 24px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 24px);
+}
+
+.thinkingExpandHint {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: 2px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+  user-select: none;
+}
