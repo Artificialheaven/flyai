@@ -319,6 +319,9 @@ class PromptOptions:
     memory: str = ""
     current_attributes: Optional[Dict[str, Any]] = None
     cross_memory_hint: bool = False
+    # 工具关闭时不注入 query_lore / query_chat_memory / update_attributes
+    # 等工具提示，避免模型被告知拥有不可用的能力。
+    tools_enabled: bool = True
     # MVU 变量（stat_data）：仅当非 None 时展开常驻条目里的酒馆宏，
     # 避免非 MVU 会话的 {{random}} 等宏被重复求值
     variables: Optional[Dict[str, Any]] = None
@@ -346,6 +349,7 @@ def _prompt_renderer(character: Optional[Character], opts: PromptOptions):
 def build_prompt(character: Optional[Character], world: Optional[World], opts: PromptOptions) -> str:
     """把角色卡 + 世界观（含常驻条目/范例/预算截断）并入系统提示词。"""
     rp = opts.roleplay
+    format_enabled = bool(rp.format_enabled) if rp is not None else True
     parts: List[str] = []
     render = _prompt_renderer(character, opts)
 
@@ -390,10 +394,10 @@ def build_prompt(character: Optional[Character], world: Optional[World], opts: P
         em_bottom = _pin(character.table, "角色常驻资料", "EMBottom")
         if em_bottom:
             parts.append(em_bottom)
-        # 与旧构建器一致：角色 query_lore 引导无条件注入
-        parts.append(
-            "角色内容记录表中还有更详细的资料，需要时调用工具 query_lore(kind='character', keyword=…) 查询。"
-        )
+        if opts.tools_enabled:
+            parts.append(
+                "角色内容记录表中还有更详细的资料，需要时调用工具 query_lore(kind='character', keyword=…) 查询。"
+            )
     else:
         # 无角色卡：回退到通用 AI 助手人格，不使用扮演口吻
         parts.append(GENERAL_ASSISTANT_PROMPT)
@@ -434,12 +438,12 @@ def build_prompt(character: Optional[Character], world: Optional[World], opts: P
         wafter = _pin(world.table, "世界常驻设定", "after", "EMBottom")
         if wafter:
             parts.append(wafter)
-        if world.table:
+        if world.table and opts.tools_enabled:
             parts.append(
                 "世界设定表的更多细节可通过 query_lore(kind='world', keyword=…) 查询。"
             )
 
-    if opts.audience is not None:
+    if opts.audience and format_enabled:
         names = "、".join(opts.audience)
         parts.append(
             f"【在场】你正与{names}以及用户在一个聊天窗口里自由群聊。"
@@ -458,7 +462,7 @@ def build_prompt(character: Optional[Character], world: Optional[World], opts: P
     if opts.memory:
         parts.append(f"【你在这个聊天里的记忆】\n{opts.memory}")
 
-    if opts.audience is not None and opts.cross_memory_hint:
+    if opts.audience and opts.cross_memory_hint and opts.tools_enabled:
         parts.append(
             "你拥有跨对话记忆能力：可用工具 query_chat_memory 检索你自己参与的其它聊天窗口来确认过往；"
             "遇到值得长期记住的新事实（重要信息、约定、状态变化等），用工具 update_chat_memory 把条目写进你的记忆。"
@@ -474,11 +478,14 @@ def build_prompt(character: Optional[Character], world: Optional[World], opts: P
 
     # 无角色卡也无世界观时：以有用助手身份回答，不注入扮演格式/工具要求
     if character or world:
-        req = _requirements_block(character, world, rp, render)
+        # 格式化要求即使工具关闭也应保留（是否注入由 format_enabled 决定）
+        req = _requirements_block(
+            character, world, rp, render, tools_enabled=opts.tools_enabled
+        )
         if req:
             parts.append(req)
 
-    if character:
+    if character and opts.tools_enabled:
         attr = _attribute_block(character, rp)
         if attr:
             parts.append(attr)
@@ -583,18 +590,20 @@ def build_system_prompt(
     roleplay: Optional[RoleplaySettings] = None,
     user_character: Optional[Character] = None,
     variables: Optional[Dict[str, Any]] = None,
+    tools_enabled: bool = True,
 ) -> str:
     """把角色卡 + 世界观并入系统提示词。无角色/世界则返回 base。
 
     user_character：用户扮演的自设（persona），可选。设置后告诉 AI 用户正以该角色登场。
     variables：MVU stat_data；非 None 时常驻条目内的酒馆宏会被展开。
+    tools_enabled：工具调用关闭时不再注入 query_lore / 工具使用要求等提示。
     """
     return build_prompt(
         character,
         world,
         PromptOptions(
             base=base, roleplay=roleplay, user_character=user_character,
-            variables=variables,
+            variables=variables, tools_enabled=tools_enabled,
         ),
     )
 
@@ -610,12 +619,14 @@ def build_member_system_prompt(
     roleplay: Optional[RoleplaySettings] = None,
     user_character: Optional[Character] = None,
     variables: Optional[Dict[str, Any]] = None,
+    tools_enabled: bool = True,
 ) -> str:
     """Beta：为群聊中单个 AI 参与者构建系统提示词。
 
     在统一构建器上叠加该 AI 的本窗口记忆、当前属性与在场名单。
     name 参数保留兼容（扮演句使用角色卡名 character.name）。
     variables：MVU stat_data；非 None 时常驻条目内的酒馆宏会被展开。
+    tools_enabled：工具调用关闭时移除跨对话记忆/工具提示。
     """
     return build_prompt(
         character,
@@ -629,6 +640,7 @@ def build_member_system_prompt(
             current_attributes=attributes,
             cross_memory_hint=bool(audience),
             variables=variables,
+            tools_enabled=tools_enabled,
         ),
     )
 
@@ -665,12 +677,14 @@ def _requirements_block(
     world: Optional[World],
     roleplay: Optional[RoleplaySettings],
     render=None,
+    tools_enabled: bool = True,
 ) -> Optional[str]:
     """组装「对白格式要求 + 工具使用要求」。
 
     角色卡/世界观各自可覆盖内置默认（prompt_format / prompt_tools）：
     - 对白格式：取角色卡的 prompt_format，其次内置 format_instruction（需 format_enabled）。
-    - 工具使用：取角色卡 → 世界观 → 内置 tool_instruction（内置需 format_enabled）。
+    - 工具使用：取角色卡 → 世界观 → 内置 tool_instruction（内置需 format_enabled），
+      且仅在工具调用开启时注入。
     """
     render = render or (lambda text: text or "")
     blocks: List[str] = []
@@ -684,12 +698,13 @@ def _requirements_block(
         blocks.append(f"【对白格式要求】\n{fmt}")
 
     tools = None
-    if character and character.prompt_tools and character.prompt_tools.strip():
-        tools = render(character.prompt_tools.strip())
-    elif world and world.prompt_tools and world.prompt_tools.strip():
-        tools = render(world.prompt_tools.strip())
-    elif roleplay and roleplay.format_enabled and roleplay.tool_instruction:
-        tools = render(roleplay.tool_instruction.strip())
+    if tools_enabled:
+        if character and character.prompt_tools and character.prompt_tools.strip():
+            tools = render(character.prompt_tools.strip())
+        elif world and world.prompt_tools and world.prompt_tools.strip():
+            tools = render(world.prompt_tools.strip())
+        elif roleplay and roleplay.format_enabled and roleplay.tool_instruction:
+            tools = render(roleplay.tool_instruction.strip())
     if tools:
         blocks.append(f"【工具使用要求】\n{tools}")
 

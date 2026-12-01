@@ -57,15 +57,17 @@ def build_galgame_prompt(
     roleplay: Optional[RoleplaySettings] = None,
     user_character: Optional[Character] = None,
     variables: Optional[dict] = None,
+    tools_enabled: bool = True,
 ) -> str:
     """构建 Galgame 系统提示词：角色卡/世界观内容 + VN 演出规则。
 
     variables：MVU stat_data；非 None 时常驻条目内的酒馆宏会被展开。
+    tools_enabled：工具关闭时不注入工具使用要求（Galgame 规则本身仍保留）。
     """
     parts = [
         build_system_prompt(
             character, world, base, roleplay, user_character,
-            variables=variables,
+            variables=variables, tools_enabled=tools_enabled,
         ),
         _GALGAME_RULES,
     ]

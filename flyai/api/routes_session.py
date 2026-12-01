@@ -983,7 +983,7 @@ async def author_generate(sid: str, body: AuthorGenerateBody, request: Request):
         raise HTTPException(413, "消息内容过大")
     max_tokens = max(0, min(int(body.max_tokens or 0), 8192))
 
-    from ..agent.loop import DEFAULT_SYSTEM_PROMPT
+    from ..agent.loop import PLAIN_SYSTEM_PROMPT
     from ..lore.query import build_member_system_prompt
     from ..models_access import visible_providers
     from ..providers.complete import complete
@@ -1000,13 +1000,14 @@ async def author_generate(sid: str, body: AuthorGenerateBody, request: Request):
             audience=[],
             character=char,
             world=world,
-            base=DEFAULT_SYSTEM_PROMPT,
+            base=PLAIN_SYSTEM_PROMPT,
             roleplay=None,
             user_character=None,
             variables=dict((s.mvu or {}).get("stat_data") or {}) or None,
+            tools_enabled=False,
         )
     except Exception:
-        system_prompt = DEFAULT_SYSTEM_PROMPT
+        system_prompt = PLAIN_SYSTEM_PROMPT
     if body.system_prompt.strip():
         system_prompt = system_prompt + "\n\n" + body.system_prompt.strip()[:16000]
 

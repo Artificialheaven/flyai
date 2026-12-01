@@ -36,6 +36,17 @@ DEFAULT_SYSTEM_PROMPT = (
     "根据工具返回的结果再决定下一步或给出最终回答。"
 )
 
+# 工具调用关闭时使用：不暗示模型拥有任何工具能力。
+PLAIN_SYSTEM_PROMPT = (
+    "你是一个热情、细腻的 AI 助手，以热情细腻的风格提供帮助，"
+    "力求让对话体验更舒适，为用户的需求提供灵活帮助。"
+)
+
+
+def system_prompt_for(tools_enabled: bool) -> str:
+    """按工具开关选择基础系统提示词，避免关闭工具后仍宣称可调用工具。"""
+    return DEFAULT_SYSTEM_PROMPT if tools_enabled else PLAIN_SYSTEM_PROMPT
+
 # 工具回合之后追加的提示（不入库）：模型常把 assistant(tool_calls)→tool 形态
 # 当成「自己说完话、用户没再开口」的新一轮，演出「你怎么不说话」。
 # 明确工具结果不是用户发言，要求续写同一轮

@@ -17,9 +17,9 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from ..agent.loop import (
-    DEFAULT_SYSTEM_PROMPT,
     _IDLE_FINISH_TEXT,
     run_agent_loop,
+    system_prompt_for,
 )
 from ..agent.loopmode import (
     CONTEXT_WARN_THRESHOLDS,
@@ -1375,8 +1375,9 @@ async def submit_chat(state, sc, req: ChatRequest, run_manager=None):
         _system_tpl_token = set_preserve_ejs(True)
     try:
         system_prompt = build_system_prompt(
-            character, world, DEFAULT_SYSTEM_PROMPT, roleplay=eff_roleplay,
-            user_character=user_char, variables=mvu_vars,
+            character, world, system_prompt_for(getattr(eff_tools, "enabled", True)),
+            roleplay=eff_roleplay, user_character=user_char,
+            variables=mvu_vars, tools_enabled=getattr(eff_tools, "enabled", True),
         )
         author_extra = _author_prompt_extra(session)
         if author_extra:
@@ -2281,10 +2282,11 @@ async def _chat_in_thread(state, sc, session, req: ChatRequest, provider=None,
                     sys_prompt = build_galgame_prompt(
                         character=char,
                         world=world,
-                        base=DEFAULT_SYSTEM_PROMPT,
+                        base=system_prompt_for(getattr(eff_tools, "enabled", True)),
                         roleplay=eff_roleplay,
                         user_character=user_char,
                         variables=spk_vars,
+                        tools_enabled=getattr(eff_tools, "enabled", True),
                     )
                     author_extra = _author_prompt_extra(session)
                     if author_extra:
@@ -2297,10 +2299,11 @@ async def _chat_in_thread(state, sc, session, req: ChatRequest, provider=None,
                         audience=others,
                         character=char,
                         world=world,
-                        base=DEFAULT_SYSTEM_PROMPT,
+                        base=system_prompt_for(getattr(eff_tools, "enabled", True)),
                         roleplay=eff_roleplay,
                         user_character=user_char,
                         variables=spk_vars,
+                        tools_enabled=getattr(eff_tools, "enabled", True),
                     )
                     author_extra = _author_prompt_extra(session)
                     if author_extra:
@@ -3029,10 +3032,11 @@ async def memory_snapshot(rid: str, request: Request,
                 audience=[n for n in audience_names if n != spk.name],
                 character=char,
                 world=world,
-                base=DEFAULT_SYSTEM_PROMPT,
+                base=system_prompt_for(getattr(snap_tools, "enabled", True)),
                 roleplay=feature_prefs.effective_roleplay(state.config, _snap_us),
                 user_character=user_char,
                 variables=spk_vars,
+                tools_enabled=getattr(snap_tools, "enabled", True),
             ) + _SNAPSHOT_DIRECTIVE
 
             services = {}

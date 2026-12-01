@@ -13,7 +13,8 @@ import logging
 import time
 from typing import Any, Dict, List, Optional
 
-from ..agent.loop import DEFAULT_SYSTEM_PROMPT
+from ..agent.loop import PLAIN_SYSTEM_PROMPT
+from .. import feature_prefs
 from ..lore.query import build_member_system_prompt
 from ..providers.base import StreamEventType
 from ..schemas import Message
@@ -126,10 +127,13 @@ async def fire(state, uid: str, session_id: str, *, kind: str, brief: str,
                 audience=None,
                 character=char,
                 world=world,
-                base=DEFAULT_SYSTEM_PROMPT,
-                roleplay=getattr(state.config, "roleplay", None),
+                base=PLAIN_SYSTEM_PROMPT,
+                roleplay=feature_prefs.effective_roleplay(
+                    state.config, getattr(sc, "user_settings", None)
+                ),
                 user_character=user_char,
                 variables=variables,
+                tools_enabled=False,
             )
             notice = Message(
                 role="user", content=brief, hidden=True,
