@@ -90,14 +90,12 @@ export const ReplyArea = memo(function ReplyArea({
   const [open, setOpen] = useState(true)
   const [expanded, setExpanded] = useState(false)
   const expandedRef = useRef(false)
-  const hadResponseRef = useRef(hasResponse)
-  // 正文开始输出时，未主动展开的思维链自动折叠，只留标题。
+  // 正文一开始输出（含续写/重连时挂载即带正文）就折叠未展开的思维链，只留标题。
   useEffect(() => {
-    if (hasResponse && !hadResponseRef.current && !expandedRef.current) {
+    if (streaming && hasResponse && !expandedRef.current) {
       setOpen(false)
     }
-    hadResponseRef.current = hasResponse
-  }, [hasResponse])
+  }, [streaming, hasResponse])
   const expandThinking = () => {
     expandedRef.current = true
     setExpanded(true)
