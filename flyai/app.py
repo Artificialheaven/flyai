@@ -706,6 +706,7 @@ def create_app(config_path: Optional[Path] = None) -> FastAPI:
     from .api.routes_shell import router as shell_router
     from .api.routes_speech import router as speech_router
     from .api.routes_st import router as st_router
+    from .api.routes_storage import router as storage_router
     from .api.routes_template import router as template_router
     from .api.routes_usage import router as usage_router
     from .api.routes_webdav import router as webdav_router
@@ -736,6 +737,7 @@ def create_app(config_path: Optional[Path] = None) -> FastAPI:
     app.include_router(shell_router)
     app.include_router(speech_router)
     app.include_router(st_router)
+    app.include_router(storage_router)
     app.include_router(template_router)
     app.include_router(usage_router)
     app.include_router(webdav_router)

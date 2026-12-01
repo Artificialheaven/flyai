@@ -57,6 +57,17 @@ OpenAI 兼容接口接入；rootfs 里的 Python 不直接执行 bionic 二进�
 Qwen3.5 统一加 `GGML_HEXAGON_HOSTBUF=0`。长上下文可选 64K/128K/256K
 （256K 依赖 q8 KV；f16 在 2 GB NPU 内存上会映射失败）。
 
+## 存储空间清理
+
+设置 → 存储空间会扫描服务端缓存与原生缓存，勾选后按类别删除：
+
+- 服务端：当前用户的上传/生成媒体、个人迁移备份、全局临时目录、字节码、
+  向量缓存（管理员可见全局项）；
+- 原生（POC）：WebView 应用缓存、更新下载包、运行日志、本地模型文件。
+  本地模型正在运行或下载时会拒绝删除。
+
+服务端部分随 overlay 生效；原生类别由 `AppStorage.java` 提供，需完整 APK。
+
 新增 Android 代码需要完整 APK 构建（CI 里 `overlay_only=false`），仅前端/后端
 Python 改动继续走 overlay。
 

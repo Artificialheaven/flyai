@@ -73,6 +73,7 @@ import { showToast } from '../base/toastState.js'
 import { isPocLocalLlmSupported } from '../../services/pocLocalLlm.js'
 import { AfdianClaimCard } from './AfdianClaimCard.js'
 import { PocLocalLlmPanel } from './PocLocalLlmPanel.js'
+import { StoragePanel } from './StoragePanel.js'
 import { CdkRedeemField } from './CdkRedeemField.js'
 import { DeepSeekImportDialog } from './DeepSeekImportDialog.js'
 import { InvitePanel } from './InvitePanel.js'
@@ -96,7 +97,7 @@ import { WebDavPanel } from './admin/WebDavPanel.js'
 import styles from './Settings.module.css'
 
 /**
- * 设置弹窗：通用 / 用量 / 模型 / 功能 / 数据，管理员另有用户与系统。
+ * 设置弹窗：通用 / 用量 / 模型 / 功能 / 数据 / 存储，管理员另有用户与系统。
  * 桌面端为居中弹窗、左侧导航；移动端为底部弹层、导航横排在内容上方
  */
 export const SettingsDialog = () => {
@@ -152,6 +153,11 @@ const sections: {
     value: 'data',
     label: 'settingDialogAsideDataOptionLabel',
     icon: <IconDownloadOutline16 />,
+  },
+  {
+    value: 'storage',
+    label: 'settingDialogAsideStorageOptionLabel',
+    icon: <IconDataOutline16 />,
   },
   {
     value: 'invite',
@@ -302,6 +308,8 @@ const SettingsContent = () => {
         return isAdmin ? <ShellPanel /> : null
       case 'data':
         return renderData()
+      case 'storage':
+        return <StoragePanel />
       case 'invite':
         return <InvitePanel />
       default:

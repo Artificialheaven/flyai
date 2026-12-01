@@ -946,6 +946,25 @@ public class MainActivity extends Activity {
             if (!updateToken.equals(token)) return errorJson("forbidden");
             return startLocalLlm(LocalLlmService.ACTION_DELETE_MODEL, modelId, null);
         }
+
+        /** 存储清理：原生缓存/更新包/日志/本地模型目录。 */
+        @JavascriptInterface
+        public String storageScan(String token) {
+            if (!updateToken.equals(token)) return errorJson("forbidden");
+            return AppStorage.scan(MainActivity.this).toString();
+        }
+
+        @JavascriptInterface
+        public String storageClear(String token, String id) {
+            if (!updateToken.equals(token)) return errorJson("forbidden");
+            if ("webview_cache".equals(id)) {
+                // clearCache 必须在 UI 线程调用；目录内容由 AppStorage 兜底删除
+                runOnUiThread(() -> {
+                    if (webView != null) webView.clearCache(true);
+                });
+            }
+            return AppStorage.clear(MainActivity.this, id).toString();
+        }
     }
 
     private boolean hasGalleryPermission() {

@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       version_code:
-        description: "POC versionCode（默认 21）"
+        description: "POC versionCode（默认 22）"
         required: false
-        default: "21"
+        default: "22"
       version_name:
-        description: "POC versionName（默认 1.9.2）"
+        description: "POC versionName（默认 1.10.0）"
         required: false
-        default: "1.9.2"
+        default: "1.10.0"
       overlay_only:
         description: "只生成 overlay + 清单（日常代码更新选 true）；本次含 Android 原生代码，默认 false"
         required: false
@@ -27,11 +27,11 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  POC_VERSION_CODE: ${{ inputs.version_code || '21' }}
-  POC_VERSION_NAME: ${{ inputs.version_name || '1.9.2' }}
+  POC_VERSION_CODE: ${{ inputs.version_code || '22' }}
+  POC_VERSION_NAME: ${{ inputs.version_name || '1.10.0' }}
   POC_OVERLAY_VERSION: ${{ github.run_number }}
   # 手动触发用版本号+run；push tag 时沿用触发它的 tag
-  POC_TAG: ${{ github.event_name == 'workflow_dispatch' && format('poc-v{0}-{1}', inputs.version_name || '1.9.2', github.run_number) || github.ref_name }}
+  POC_TAG: ${{ github.event_name == 'workflow_dispatch' && format('poc-v{0}-{1}', inputs.version_name || '1.10.0', github.run_number) || github.ref_name }}
 
 jobs:
   build:
