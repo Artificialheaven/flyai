@@ -16,8 +16,16 @@ on:
         required: false
         default: "false"
   push:
+    branches:
+      - main
     tags:
       - "poc-*"
+    paths:
+      - "flyai/**"
+      - "webapp/**"
+      - "requirements.txt"
+      - "mobile/poc/**"
+      - ".github/workflows/poc-apk.yml"
 
 permissions:
   contents: read
@@ -27,11 +35,12 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # push 到 main 默认只出 overlay（不编译 APK、不发 Release）；手动触发按输入
+  OVERLAY_ONLY: ${{ github.event_name != 'workflow_dispatch' && 'true' || inputs.overlay_only }}
   POC_VERSION_CODE: ${{ inputs.version_code || '22' }}
   POC_VERSION_NAME: ${{ inputs.version_name || '1.10.0' }}
   POC_OVERLAY_VERSION: ${{ github.run_number }}
-  # 手动触发用版本号+run；push tag 时沿用触发它的 tag
-  POC_TAG: ${{ github.event_name == 'workflow_dispatch' && format('poc-v{0}-{1}', inputs.version_name || '1.10.0', github.run_number) || github.ref_name }}
+  POC_TAG: ${{ format('poc-v{0}-{1}', inputs.version_name || '1.10.0', github.run_number) }}
 
 jobs:
   build:
@@ -49,7 +58,7 @@ jobs:
           python-version: "3.9"
 
       - name: Set up Node
-        if: inputs.overlay_only != 'true'
+        if: env.OVERLAY_ONLY != 'true'
         uses: actions/setup-node@v4
         with:
           node-version: "20"
@@ -57,24 +66,24 @@ jobs:
           cache-dependency-path: mobile/package-lock.json
 
       - name: Set up JDK 21
-        if: inputs.overlay_only != 'true'
+        if: env.OVERLAY_ONLY != 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Set up Android SDK
-        if: inputs.overlay_only != 'true'
+        if: env.OVERLAY_ONLY != 'true'
         uses: android-actions/setup-android@v4
 
       - name: Install Android SDK packages
-        if: inputs.overlay_only != 'true'
+        if: env.OVERLAY_ONLY != 'true'
         run: |
           yes | sdkmanager --licenses >/dev/null || true
           sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Set up Gradle cache
-        if: inputs.overlay_only != 'true'
+        if: env.OVERLAY_ONLY != 'true'
         uses: gradle/actions/setup-gradle@v4
 
       - name: Restore cached base rootfs
@@ -88,11 +97,11 @@ jobs:
           key: poc-rootfs-${{ runner.os }}-${{ hashFiles('requirements.txt') }}-v4
 
       - name: Install arm64 binfmt (cache miss)
-        if: inputs.overlay_only != 'true' && steps.rootfs_cache.outputs.cache-hit != 'true'
+        if: env.OVERLAY_ONLY != 'true' && steps.rootfs_cache.outputs.cache-hit != 'true'
         run: docker run --privileged --rm tonistiigi/binfmt --install arm64
 
       - name: Build base rootfs via Docker (cache miss)
-        if: inputs.overlay_only != 'true' && steps.rootfs_cache.outputs.cache-hit != 'true'
+        if: env.OVERLAY_ONLY != 'true' && steps.rootfs_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           # 用 Docker 内的完整 /dev 与 DNS（宿主 chroot 的 /dev、DNS 在 CI 上不可靠）
@@ -112,7 +121,7 @@ jobs:
 
       # 构建完立即落缓存：后续步骤失败时也不至于白跑 30 分钟
       - name: Save base rootfs cache
-        if: inputs.overlay_only != 'true' && steps.rootfs_cache.outputs.cache-hit != 'true'
+        if: env.OVERLAY_ONLY != 'true' && steps.rootfs_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -121,11 +130,11 @@ jobs:
           key: poc-rootfs-${{ runner.os }}-${{ hashFiles('requirements.txt') }}-v4
 
       - name: Install mobile dependencies
-        if: inputs.overlay_only != 'true'
+        if: env.OVERLAY_ONLY != 'true'
         run: cd mobile && npm ci
 
       - name: Decode signing keystore
-        if: inputs.overlay_only != 'true'
+        if: env.OVERLAY_ONLY != 'true'
         env:
           POC_KEYSTORE_B64: ${{ secrets.POC_KEYSTORE_B64 }}
         run: |
@@ -137,7 +146,7 @@ jobs:
           printf '%s' "$POC_KEYSTORE_B64" | base64 -d > mobile/poc-release.jks
 
       - name: Build POC APK
-        if: inputs.overlay_only != 'true'
+        if: env.OVERLAY_ONLY != 'true'
         env:
           FLYAI_STORE_PASSWORD: ${{ secrets.POC_STORE_PASSWORD }}
           FLYAI_KEY_PASSWORD: ${{ secrets.POC_KEY_PASSWORD }}
@@ -153,7 +162,7 @@ jobs:
       - name: Generate OTA overlay and signed manifest
         env:
           POC_OTA_SIGNING_KEY: ${{ secrets.POC_OTA_SIGNING_KEY }}
-          OVERLAY_ONLY: ${{ inputs.overlay_only }}
+          OVERLAY_ONLY: ${{ github.event_name != 'workflow_dispatch' && 'true' || inputs.overlay_only }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -206,7 +215,7 @@ jobs:
       - name: Write job summary
         if: always()
         env:
-          OVERLAY_ONLY: ${{ inputs.overlay_only }}
+          OVERLAY_ONLY: ${{ github.event_name != 'workflow_dispatch' && 'true' || inputs.overlay_only }}
         run: |
           APK=$(ls release/FlyAI-POC-arm64-v*.apk 2>/dev/null | head -1 || true)
           OVERLAY=$(ls release/poc-overlay-*.tar.gz 2>/dev/null | head -1 || true)
