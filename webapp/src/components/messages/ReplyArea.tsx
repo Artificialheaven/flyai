@@ -6,7 +6,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from 'react'
@@ -87,7 +86,7 @@ export const ReplyArea = memo(function ReplyArea({
   stHtml?: MarkdownRenderOptions
   stVariables?: Record<string, unknown>
 }) {
-  useTranslate()
+  const t = useTranslate()
   const [open, setOpen] = useState(true)
   const [expanded, setExpanded] = useState(false)
   const expandedRef = useRef(false)
@@ -104,6 +103,37 @@ export const ReplyArea = memo(function ReplyArea({
     setExpanded(true)
     setOpen(true)
   }
+  const stepsRef = useRef<HTMLDivElement>(null)
+  const [stepsOverflow, setStepsOverflow] = useState(false)
+  const pauseTailRef = useRef(false)
+  // 思考/搜索/工具整体限制在五行高，流式输出时始终贴底显示最新内容。
+  useLayoutEffect(() => {
+    const el = stepsRef.current
+    if (!el || expanded) {
+      return
+    }
+    if (!pauseTailRef.current) {
+      el.scrollTop = el.scrollHeight
+    }
+    const next = el.scrollHeight > el.clientHeight + 2
+    setStepsOverflow((prev) => (prev === next ? prev : next))
+  })
+  // 用户在这个五行窗口里滚动时暂停贴底，避免刚翻上去又被拉回。
+  useEffect(() => {
+    const el = stepsRef.current
+    if (!el || expanded) {
+      return
+    }
+    const pause = () => {
+      pauseTailRef.current = true
+    }
+    el.addEventListener('wheel', pause, { passive: true })
+    el.addEventListener('touchmove', pause, { passive: true })
+    return () => {
+      el.removeEventListener('wheel', pause)
+      el.removeEventListener('touchmove', pause)
+    }
+  }, [open, expanded])
   const titleActive = streaming && !hasResponse
   useTicker(titleActive, 1000)
   if (view.steps.length === 0 && !(message.thinking && streaming)) {
@@ -134,24 +164,37 @@ export const ReplyArea = memo(function ReplyArea({
         </div>
       ) : null}
       {open || !title ? (
-        <div className={styles.steps}>
-          {view.steps.map((step, index) => (
-            <StepItem
-              key={stepKey(step, index)}
-              step={step}
-              message={message}
-              sources={view.sources}
-              streaming={streaming}
-              isLast={index === view.steps.length - 1}
-              expanded={expanded}
-              onExpand={expandThinking}
-              stScripts={stScripts}
-              stDepth={stDepth}
-              stHtml={stHtml}
-              stVariables={stVariables}
-            />
-          ))}
-        </div>
+        <>
+          <div
+            ref={stepsRef}
+            className={clsx(
+              styles.steps,
+              !expanded && styles.stepsClipped,
+              !expanded && stepsOverflow && styles.stepsFaded
+            )}
+          >
+            {view.steps.map((step, index) => (
+              <StepItem
+                key={stepKey(step, index)}
+                step={step}
+                message={message}
+                sources={view.sources}
+                streaming={streaming}
+                isLast={index === view.steps.length - 1}
+                stScripts={stScripts}
+                stDepth={stDepth}
+                stHtml={stHtml}
+                stVariables={stVariables}
+              />
+            ))}
+          </div>
+          {!expanded && stepsOverflow ? (
+            <div className={styles.thinkingExpandHint} onClick={expandThinking}>
+              {t('messageThinkingExpand')}
+              <IconChevronDownOutline14 />
+            </div>
+          ) : null}
+        </>
       ) : null}
     </div>
   )
@@ -171,8 +214,6 @@ const StepItem = ({
   sources,
   streaming,
   isLast,
-  expanded,
-  onExpand,
   stScripts,
   stDepth,
   stHtml,
@@ -183,8 +224,6 @@ const StepItem = ({
   sources: Source[]
   streaming: boolean
   isLast: boolean
-  expanded: boolean
-  onExpand: () => void
   stScripts?: readonly RegexScript[]
   stDepth?: number
   stHtml?: MarkdownRenderOptions
@@ -196,14 +235,14 @@ const StepItem = ({
       const thinking =
         streaming && lastBlock?.startedAt !== undefined && lastBlock.endedAt === undefined
       return (
-        <ThinkingContent
-          content={step.blocks.map((block) => block.thinking).join('')}
-          streaming={thinking}
-          expanded={expanded}
-          onExpand={onExpand}
-          isLast={isLast}
-          cacheKey={`${message.id}-${step.key}`}
-        />
+        <ContentItem isLast={isLast} active={thinking}>
+          <Markdown
+            content={step.blocks.map((block) => block.thinking).join('')}
+            loading={thinking}
+            cacheKey={`${message.id}-${step.key}`}
+            disableLink
+          />
+        </ContentItem>
       )
     }
     case 'text':
@@ -256,74 +295,6 @@ const ContentItem = ({
     {children}
   </div>
 )
-
-/**
- * 思维链：默认只露出最后五行并自动滚到底部，点击展开后显示全文。
- * 正文开始输出时若用户没有主动展开，外层会把整个思维链折叠起来。
- */
-const ThinkingContent = ({
-  content,
-  streaming,
-  expanded,
-  onExpand,
-  isLast,
-  cacheKey,
-}: {
-  content: string
-  streaming: boolean
-  expanded: boolean
-  onExpand: () => void
-  isLast: boolean
-  cacheKey: string
-}) => {
-  const t = useTranslate()
-  const previewRef = useRef<HTMLDivElement>(null)
-  const [overflow, setOverflow] = useState(false)
-  useLayoutEffect(() => {
-    const el = previewRef.current
-    if (!el || expanded) {
-      return
-    }
-    // 流式输出时始终停在最后一行，形成“只滚动显示最后五行”的效果。
-    el.scrollTop = el.scrollHeight
-    setOverflow(el.scrollHeight > el.clientHeight + 2)
-  }, [content, expanded])
-  if (expanded) {
-    return (
-      <ContentItem isLast={isLast} active={streaming}>
-        <Markdown content={content} loading={streaming} cacheKey={cacheKey} disableLink />
-      </ContentItem>
-    )
-  }
-  const activate = () => onExpand()
-  const onKeyDown = (event: ReactKeyboardEvent) => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault()
-      activate()
-    }
-  }
-  return (
-    <ContentItem isLast={isLast} active={streaming}>
-      <div
-        ref={previewRef}
-        className={clsx(styles.thinkingPreview, overflow && styles.thinkingPreviewFaded)}
-        onClick={activate}
-        onKeyDown={onKeyDown}
-        role="button"
-        tabIndex={0}
-        aria-label={t('messageThinkingExpand')}
-      >
-        <Markdown content={content} loading={streaming} cacheKey={cacheKey} disableLink />
-      </div>
-      {overflow ? (
-        <div className={styles.thinkingExpandHint} onClick={activate}>
-          {t('messageThinkingExpand')}
-          <IconChevronDownOutline14 />
-        </div>
-      ) : null}
-    </ContentItem>
-  )
-}
 
 /** 搜索：普通搜索为「已阅读 N 个网页」，边想边搜为「搜索到 N 个网页」，点击打开搜索结果 */
 const SearchRow = ({
