@@ -55,6 +55,13 @@
   isolation: isolate;
 }
 
+@media not all and (min-width: 768px) {
+  /* 与正文列一起略微收窄，保持输入区比正文稍宽的关系 */
+  .inputContainer {
+    max-width: calc(100% - 40px);
+  }
+}
+
 /* 渐隐只铺到输入框底边，圆角与输入框（24px）一致，
    避免下方露出方角 */
 .inputContainer::before {

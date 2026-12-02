@@ -87,15 +87,17 @@ export const ReplyArea = memo(function ReplyArea({
   stVariables?: Record<string, unknown>
 }) {
   const t = useTranslate()
-  const [open, setOpen] = useState(true)
+  // 已完成的消息默认只留标题；流式过程中在正文出现前临时展开。
+  const [open, setOpen] = useState(() => !hasResponse)
   const [expanded, setExpanded] = useState(false)
   const expandedRef = useRef(false)
-  // 正文一开始输出（含续写/重连时挂载即带正文）就折叠未展开的思维链，只留标题。
+  // 正文出现后（含续写/重连时挂载即带正文、以及生成结束）折叠未展开的思维链。
+  // 用户主动展开过则保持展开。
   useEffect(() => {
-    if (streaming && hasResponse && !expandedRef.current) {
+    if (hasResponse && !expandedRef.current) {
       setOpen(false)
     }
-  }, [streaming, hasResponse])
+  }, [hasResponse])
   const expandThinking = () => {
     expandedRef.current = true
     setExpanded(true)
