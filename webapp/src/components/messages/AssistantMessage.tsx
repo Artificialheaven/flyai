@@ -62,6 +62,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   cardFeatures,
   cardWriteContext,
   threadId,
+  renderCards = true,
 }: {
   sessionId: string
   message: AssistantMessageType
@@ -97,6 +98,8 @@ export const AssistantMessage = memo(function AssistantMessage({
   cardWriteContext?: CardAppWriteContext | null
   /** 当前私聊窗口 id；卡片写入变量时回传给后端 */
   threadId?: string
+  /** 是否渲染消息末尾的互动卡片；长会话由列表按可视窗口懒挂载 */
+  renderCards?: boolean
 }) {
   const t = useTranslate()
   // 卡内能力随消息上下文下发：只有消息气泡提供宿主上下文，面板/抽屉保持只读
@@ -211,6 +214,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           content={answer.markdown}
           loading={streaming}
           cacheKey={message.id}
+          renderCards={renderCards}
           disableLink={false}
           sources={view.sources}
           stScripts={stScripts}
@@ -231,7 +235,7 @@ export const AssistantMessage = memo(function AssistantMessage({
               onOpen={setViewerImage}
             />
           ))}
-      {!streaming && !refused && stPanels?.length && !embeddedPanel ? (
+      {renderCards && !streaming && !refused && stPanels?.length && !embeddedPanel ? (
         <StatusPanelInline
           panels={stPanels}
           scripts={stScripts}
@@ -263,6 +267,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           content={notice.text}
           loading={false}
           cacheKey={`${message.id}-template`}
+          renderCards={renderCards}
           disableLink={false}
         />
       ) : notice ? (

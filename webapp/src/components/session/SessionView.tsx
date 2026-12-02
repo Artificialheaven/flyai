@@ -1,9 +1,10 @@
 import clsx from 'clsx'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useIsMobile } from '../../app/viewport.js'
 import { useTranslate } from '../../i18n/index.js'
 import type { Session } from '../../services/chat/types.js'
 import {
+  IconChevronDownOutline14,
   IconPanelLeftOutline16,
   IconSettingsOutline16,
   IconUsersOutline16,
@@ -40,12 +41,26 @@ export const SessionView = ({
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [membersOpen, setMembersOpen] = useState(false)
   const [panelOpen, setPanelOpen] = useState(false)
+  const [atBottom, setAtBottom] = useState(true)
+  const scrollToBottomRef = useRef<(() => void) | null>(null)
   const title = session.title || t('untitledChat')
   const canManageMembers = (session.members?.length ?? 0) > 0
   const hasPanel = statusPanelAvailable(session)
   const headerWidgets = useExtensionWidgets((state) => state.widgets).filter(
     (widget) => widget.slot === 'header'
   )
+  const scrollDownButton =
+    isMobile && !atBottom ? (
+      <button
+        type="button"
+        className={styles.scrollDownButton}
+        title={t('chatScrollToBottom')}
+        aria-label={t('chatScrollToBottom')}
+        onClick={() => scrollToBottomRef.current?.()}
+      >
+        <IconChevronDownOutline14 />
+      </button>
+    ) : null
   return (
     <div className={styles.view}>
       <ExtensionHost />
@@ -137,14 +152,18 @@ export const SessionView = ({
       <MessageList
         session={session}
         streaming={streaming}
+        onAtBottomChange={setAtBottom}
+        scrollToBottomRef={scrollToBottomRef}
         footer={
           session.readOnly ? (
             // 历史 galgame 会话暂不支持续聊，只作只读回看
             <div className={styles.inputContainer}>
+              {scrollDownButton}
               <div className={styles.readOnlyHint}>{t('galgameReadOnlyHint')}</div>
             </div>
           ) : (
             <div className={styles.inputContainer}>
+              {scrollDownButton}
               <ChatInput sessionId={session.id} />
               <div className={styles.caveat}>{t('contentCaveat')}</div>
             </div>

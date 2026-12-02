@@ -1,6 +1,8 @@
 import {
+  createContext,
   createElement,
   memo,
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -157,6 +159,20 @@ const CardAppView = memo(function CardAppView({
   )
 })
 
+/** 长会话按可视窗口懒挂载互动卡片；关闭时卡片节点不渲染。 */
+export const CardAppVisibleContext = createContext(true)
+
+const CardAppSlot = memo(function CardAppSlot({
+  node,
+  loading = false,
+}: {
+  node: CardAppNode
+  loading?: boolean
+}) {
+  const visible = useContext(CardAppVisibleContext)
+  return visible ? <CardAppView node={node} loading={loading} /> : null
+})
+
 /** 段落里只有一份卡内应用时不要包 `<p>`，避免块级应用嵌在行内元素里 */
 const singleCardApp = (node: Paragraph): CardAppNode | null => {
   let found: CardAppNode | null = null
@@ -293,7 +309,7 @@ const MarkdownPhrasingContentItem = memo(function MarkdownPhrasingContentItem({
     case 'citation':
       return <CitationLink source={node.source} />
     case 'cardApp':
-      return <CardAppView node={node} />
+      return <CardAppSlot node={node} />
     default:
       // 删除线、脚注、引用式链接已在解析时换成文本
       return null
@@ -358,7 +374,7 @@ const MarkdownBlockContentOrDefinitionContent = memo(
         case 'paragraph': {
           const app = singleCardApp(node)
           if (app) {
-            return <CardAppView key={index} node={app} loading={loading} />
+            return <CardAppSlot key={index} node={app} loading={loading} />
           }
           return (
             <p key={index} className="ds-markdown-paragraph">

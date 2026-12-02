@@ -62,6 +62,31 @@
   }
 }
 
+/* 向上翻看历史时浮在输入框右上方的「回到底部」按钮 */
+.scrollDownButton {
+  position: absolute;
+  right: 8px;
+  bottom: calc(100% + 8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: #fff;
+  color: #333;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.18);
+  cursor: pointer;
+  z-index: 2;
+  transition: transform 0.15s ease;
+
+  &:active {
+    transform: scale(0.94);
+  }
+}
+
 /* 渐隐只铺到输入框底边，圆角与输入框（24px）一致，
    避免下方露出方角 */
 .inputContainer::before {

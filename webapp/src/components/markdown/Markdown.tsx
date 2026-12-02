@@ -5,7 +5,10 @@ import { toMdAst } from '../../services/markdown/parse.js'
 import { extractCardApps } from '../../services/st/cardApp.js'
 import { applyDisplayScripts, type MacroNames } from '../../services/st/regex.js'
 import { useScrollToBottom } from '../messages/scrollContext.js'
-import { MarkdownAstRenderer } from './MarkdownAstRenderer.js'
+import {
+  CardAppVisibleContext,
+  MarkdownAstRenderer,
+} from './MarkdownAstRenderer.js'
 import { CardAppVariablesContext } from './CardAppFrame.js'
 import {
   MarkdownRenderOptionsContext,
@@ -45,6 +48,7 @@ export const Markdown = memo(function Markdown({
   stDepth,
   stHtml,
   stVariables,
+  renderCards = true,
 }: {
   content: string
   loading: boolean
@@ -60,6 +64,8 @@ export const Markdown = memo(function Markdown({
   stHtml?: MarkdownRenderOptions
   /** MVU 变量快照：展开展示侧的 {{format_message_variable::…}} 宏 */
   stVariables?: Record<string, unknown>
+  /** 长会话懒挂载：为 false 时跳过正文内的互动卡片节点 */
+  renderCards?: boolean
 }) {
   const scrollToBottom = useScrollToBottom()
   const macroNames = useContext(MarkdownMacroNamesContext)
@@ -88,13 +94,15 @@ export const Markdown = memo(function Markdown({
   return ast ? (
     <MarkdownRenderOptionsContext.Provider value={stHtml ?? DISABLED_OPTIONS}>
       <CardAppVariablesContext.Provider value={stVariables}>
-        <MarkdownAstRenderer
-          key={cacheKey}
-          className={className}
-          ast={ast}
-          loading={loading}
-          onUpdate={scrollToBottom}
-        />
+        <CardAppVisibleContext.Provider value={renderCards}>
+          <MarkdownAstRenderer
+            key={cacheKey}
+            className={className}
+            ast={ast}
+            loading={loading}
+            onUpdate={scrollToBottom}
+          />
+        </CardAppVisibleContext.Provider>
       </CardAppVariablesContext.Provider>
     </MarkdownRenderOptionsContext.Provider>
   ) : null

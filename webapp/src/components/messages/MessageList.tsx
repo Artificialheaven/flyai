@@ -38,16 +38,24 @@ import styles from './MessageList.module.css'
 
 /** 距底部小于该值时视为在底部，流式内容增长时跟随 */
 const STICKY_THRESHOLD = 40
+/** 消息末尾互动卡片默认只挂载可视区域附近的 10 楼 */
+const CARD_WINDOW = 10
 const EMPTY_VERSIONS: MessageVersions = { ids: [], index: -1 }
 
 export const MessageList = ({
   session,
   streaming,
   footer,
+  onAtBottomChange,
+  scrollToBottomRef,
 }: {
   session: Session
   streaming: boolean
   footer: React.ReactNode
+  /** 是否贴近底部变化（用于输入框上方的回到底部按钮） */
+  onAtBottomChange?: (atBottom: boolean) => void
+  /** 父组件可调用以强制回到底部 */
+  scrollToBottomRef?: { current: (() => void) | null }
 }) => {
   const isMobile = useIsMobile()
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -61,7 +69,15 @@ export const MessageList = ({
   const followLockedRef = useRef(false)
   const prevStreamingRef = useRef(streaming)
   const lastSessionIdRef = useRef(session.id)
+  const atBottomRef = useRef(true)
+  const cardRafRef = useRef(0)
+  const cardAnchorRef = useRef<{ index: number; top: number } | null>(null)
   const messages = getVisibleMessages(session)
+  const [cardRange, setCardRange] = useState(() => ({
+    start: Math.max(0, messages.length - CARD_WINDOW),
+    end: messages.length,
+  }))
+  const messagesVersion = `${messages.length}:${messages[0]?.id ?? ''}:${messages.at(-1)?.id ?? ''}`
   const [previousVersions, setPreviousVersions] = useState(() =>
     buildMessageVersions(session, new Map())
   )
@@ -89,13 +105,170 @@ export const MessageList = ({
     scroll.scrollTop = Math.max(0, top)
     scrollTopRef.current = scroll.scrollTop
   }, [])
+  /** 只挂载可视区域附近（最少 10 楼）的消息末尾卡片，避免长会话堆满 iframe。 */
+  const updateCardWindow = useCallback(() => {
+    const el = scrollRef.current
+    const content = contentRef.current
+    if (!el || !content) {
+      return
+    }
+    const total = content.children.length
+    if (total === 0) {
+      return
+    }
+    let start = 0
+    let end = total
+    const nearBottom =
+      el.scrollHeight - el.scrollTop - el.clientHeight < STICKY_THRESHOLD
+    if (nearBottom) {
+      start = Math.max(0, total - CARD_WINDOW)
+    } else if (el.scrollTop < STICKY_THRESHOLD) {
+      end = Math.min(total, CARD_WINDOW)
+    } else {
+      // 以视口中线所在的消息为中心取窗口，向上下滑动时窗口跟随移动
+      const rect = el.getBoundingClientRect()
+      const middle = rect.top + el.clientHeight / 2
+      let lo = 0
+      let hi = total - 1
+      let center = total - 1
+      while (lo <= hi) {
+        const probe = (lo + hi) >> 1
+        const box = (content.children[probe] as HTMLElement).getBoundingClientRect()
+        if (box.bottom <= middle) {
+          lo = probe + 1
+        } else if (box.top >= middle) {
+          hi = probe - 1
+        } else {
+          center = probe
+          break
+        }
+      }
+      if (lo > hi) {
+        center = Math.min(total - 1, Math.max(0, lo))
+      }
+      start = Math.max(0, center - Math.floor(CARD_WINDOW / 2))
+      end = Math.min(total, start + CARD_WINDOW)
+      if (end - start < CARD_WINDOW) {
+        start = Math.max(0, end - CARD_WINDOW)
+      }
+    }
+    // 卡片挂载/卸载会改变消息高度；记录视口顶部附近的消息，布局后把滚动位置补偿回来。
+    if (!nearBottom) {
+      const scrollRect = el.getBoundingClientRect()
+      let lo = 0
+      let hi = total - 1
+      let anchorIndex = total - 1
+      while (lo <= hi) {
+        const probe = (lo + hi) >> 1
+        const box = (content.children[probe] as HTMLElement).getBoundingClientRect()
+        if (box.bottom <= scrollRect.top) {
+          lo = probe + 1
+        } else {
+          anchorIndex = probe
+          hi = probe - 1
+        }
+      }
+      const anchorEl = content.children[anchorIndex] as HTMLElement | undefined
+      cardAnchorRef.current = anchorEl
+        ? { index: anchorIndex, top: anchorEl.getBoundingClientRect().top - scrollRect.top }
+        : null
+    } else {
+      cardAnchorRef.current = null
+    }
+    setCardRange((prev) =>
+      prev.start === start && prev.end === end ? prev : { start, end }
+    )
+  }, [])
+
+  const scheduleCardWindow = useCallback(() => {
+    if (typeof window === 'undefined' || cardRafRef.current) {
+      return
+    }
+    cardRafRef.current = window.requestAnimationFrame(() => {
+      cardRafRef.current = 0
+      updateCardWindow()
+    })
+  }, [updateCardWindow])
+
+  useEffect(() => {
+    return () => {
+      if (cardRafRef.current && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(cardRafRef.current)
+      }
+    }
+  }, [])
+
+  const reportAtBottom = useCallback(
+    (value: boolean) => {
+      if (atBottomRef.current === value) {
+        return
+      }
+      atBottomRef.current = value
+      onAtBottomChange?.(value)
+    },
+    [onAtBottomChange]
+  )
+
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current
     if (el && stickyRef.current && !followLockedRef.current) {
       el.scrollTop = el.scrollHeight
       scrollTopRef.current = el.scrollTop
+      reportAtBottom(true)
     }
-  }, [])
+  }, [reportAtBottom])
+
+  /** 用户点「回到底部」：无视当前跟随锁定，直接跳到最后并恢复跟随。 */
+  const jumpToBottom = useCallback(() => {
+    const el = scrollRef.current
+    if (!el) {
+      return
+    }
+    anchorRef.current = null
+    followLockedRef.current = false
+    stickyRef.current = true
+    el.scrollTop = el.scrollHeight
+    scrollTopRef.current = el.scrollTop
+    reportAtBottom(true)
+    updateCardWindow()
+  }, [reportAtBottom, updateCardWindow])
+
+  useEffect(() => {
+    if (scrollToBottomRef) {
+      scrollToBottomRef.current = jumpToBottom
+    }
+    return () => {
+      if (scrollToBottomRef && scrollToBottomRef.current === jumpToBottom) {
+        scrollToBottomRef.current = null
+      }
+    }
+  }, [jumpToBottom, scrollToBottomRef])
+
+  // 消息集合变化后按当前滚动位置重新计算卡片窗口。
+  useLayoutEffect(() => {
+    updateCardWindow()
+  }, [messagesVersion, isMobile, updateCardWindow])
+
+  // 卡片窗口变化导致高度变化时，保持视口顶部锚定的消息不动。
+  useLayoutEffect(() => {
+    const anchor = cardAnchorRef.current
+    if (!anchor) {
+      return
+    }
+    cardAnchorRef.current = null
+    const el = scrollRef.current
+    const content = contentRef.current
+    const child = content?.children[anchor.index] as HTMLElement | undefined
+    if (!el || !child) {
+      return
+    }
+    const top = child.getBoundingClientRect().top - el.getBoundingClientRect().top
+    const delta = top - anchor.top
+    if (Math.abs(delta) > 0.5) {
+      el.scrollTop += delta
+      scrollTopRef.current = el.scrollTop
+    }
+  }, [cardRange])
 
   // 内容、键盘和输入框高度变化时，继续遵循当前跟随状态。
   useLayoutEffect(() => {
@@ -142,7 +315,12 @@ export const MessageList = ({
       anchorRef.current = null
       followLockedRef.current = false
       stickyRef.current = true
+      setCardRange({
+        start: Math.max(0, messages.length - CARD_WINDOW),
+        end: messages.length,
+      })
       scrollToBottom()
+      updateCardWindow()
       return
     }
     if (!streaming) {
@@ -174,7 +352,7 @@ export const MessageList = ({
       stickyRef.current = true
       scrollToBottom()
     }
-  }, [session.id, lastMessageId, streaming, messages, pinAnchor, scrollToBottom])
+  }, [session.id, lastMessageId, streaming, messages, pinAnchor, scrollToBottom, updateCardWindow])
 
   useEffect(closeSearchPanel, [session.id, lastMessageId])
 
@@ -205,11 +383,13 @@ export const MessageList = ({
       el.scrollTop = scrollTopRef.current
     }
     const onScroll = () => {
+      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < STICKY_THRESHOLD
+      reportAtBottom(nearBottom)
+      scheduleCardWindow()
       if (anchorRef.current || followLockedRef.current) {
         scrollTopRef.current = el.scrollTop
         return
       }
-      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < STICKY_THRESHOLD
       // 仅在用户向上滚动时停止跟随底部，布局或内容增高时保持跟随状态。
       if (nearBottom) {
         stickyRef.current = true
@@ -253,7 +433,7 @@ export const MessageList = ({
       el.removeEventListener('pointerdown', onPointerDown)
       el.removeEventListener('keydown', onKeyDown)
     }
-  }, [isMobile, pinAnchor, scrollToBottom])
+  }, [isMobile, pinAnchor, reportAtBottom, scheduleCardWindow, scrollToBottom])
 
   const lastIndex = messages.length - 1
   // 酒馆展示侧正则：按消息所属角色卡取脚本，缺省用会话当前角色的卡。
@@ -420,6 +600,7 @@ export const MessageList = ({
                     sessionId={session.id}
                     message={message}
                     isLast={index === lastIndex}
+                    renderCards={index >= cardRange.start && index < cardRange.end}
                     streaming={streaming && index === lastIndex}
                     busy={streaming}
                     showSpeaker={session.threadKind === 'group'}

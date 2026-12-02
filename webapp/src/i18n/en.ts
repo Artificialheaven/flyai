@@ -3,6 +3,7 @@ import type { zh } from './zh.js'
 export const en = {
   welcomeMessageChat250808: 'How can I help you?',
   contentCaveat: 'AI-generated, for reference only',
+  chatScrollToBottom: 'Scroll to bottom',
   expandSiderbarButton: 'Open sidebar',
   collapseSiderbarButton: 'Close sidebar',
   newChat: 'New chat',
