@@ -40,6 +40,12 @@ import styles from './MessageList.module.css'
 const STICKY_THRESHOLD = 40
 /** 消息末尾互动卡片默认只挂载可视区域附近的 10 楼 */
 const CARD_WINDOW = 10
+/** 超过该消息数才启用整消息虚拟化，短会话保持完全挂载 */
+const ROW_VIRTUAL_THRESHOLD = 60
+/** 虚拟化时视口附近挂载的消息窗口 */
+const ROW_WINDOW = 24
+/** 还没测量过真实高度的消息使用的占位高度 */
+const ROW_ESTIMATE_HEIGHT = 160
 const EMPTY_VERSIONS: MessageVersions = { ids: [], index: -1 }
 
 export const MessageList = ({
@@ -71,14 +77,24 @@ export const MessageList = ({
   const lastSessionIdRef = useRef(session.id)
   const atBottomRef = useRef(true)
   const cardRafRef = useRef(0)
-  const cardAnchorRef = useRef<{ index: number; top: number } | null>(null)
+  const layoutAnchorRef = useRef<{ index: number; top: number } | null>(null)
   const messages = getVisibleMessages(session)
+  const messagesRef = useRef(messages)
+  messagesRef.current = messages
   const [cardRange, setCardRange] = useState(() => ({
     start: Math.max(0, messages.length - CARD_WINDOW),
     end: messages.length,
   }))
   const cardRangeRef = useRef(cardRange)
   cardRangeRef.current = cardRange
+  const virtualizeRows = messages.length > ROW_VIRTUAL_THRESHOLD
+  const [rowRange, setRowRange] = useState(() => ({
+    start: Math.max(0, messages.length - ROW_WINDOW),
+    end: messages.length,
+  }))
+  const rowRangeRef = useRef(rowRange)
+  rowRangeRef.current = rowRange
+  const rowHeightsRef = useRef(new Map<string, number>())
   const messagesVersion = `${messages.length}:${messages[0]?.id ?? ''}:${messages.at(-1)?.id ?? ''}`
   const [previousVersions, setPreviousVersions] = useState(() =>
     buildMessageVersions(session, new Map())
@@ -122,6 +138,9 @@ export const MessageList = ({
     let end = total
     const nearBottom =
       el.scrollHeight - el.scrollTop - el.clientHeight < STICKY_THRESHOLD
+    if (nearBottom) {
+      layoutAnchorRef.current = null
+    }
     if (nearBottom) {
       start = Math.max(0, total - CARD_WINDOW)
     } else if (el.scrollTop < STICKY_THRESHOLD) {
@@ -186,16 +205,105 @@ export const MessageList = ({
         }
       }
       const anchorEl = content.children[anchorIndex] as HTMLElement | undefined
-      cardAnchorRef.current = anchorEl
+      layoutAnchorRef.current = anchorEl
         ? { index: anchorIndex, top: anchorEl.getBoundingClientRect().top - scrollRect.top }
         : null
     } else {
-      cardAnchorRef.current = null
+      layoutAnchorRef.current = null
     }
     setCardRange((prev) =>
       prev.start === start && prev.end === end ? prev : { start, end }
     )
   }, [])
+
+  /** 整消息虚拟化：只挂载视口附近的消息内容，其余保留已测量的占位高度。 */
+  const updateRowWindow = useCallback(() => {
+    if (!virtualizeRows) {
+      return
+    }
+    const el = scrollRef.current
+    const content = contentRef.current
+    if (!el || !content) {
+      return
+    }
+    const total = content.children.length
+    if (total === 0) {
+      return
+    }
+    let start = 0
+    let end = total
+    const nearBottom =
+      el.scrollHeight - el.scrollTop - el.clientHeight < STICKY_THRESHOLD
+    if (nearBottom) {
+      layoutAnchorRef.current = null
+    }
+    if (nearBottom) {
+      start = Math.max(0, total - ROW_WINDOW)
+    } else if (el.scrollTop < STICKY_THRESHOLD) {
+      end = Math.min(total, ROW_WINDOW)
+    } else {
+      const rect = el.getBoundingClientRect()
+      const middle = rect.top + el.clientHeight / 2
+      let lo = 0
+      let hi = total - 1
+      let center = total - 1
+      while (lo <= hi) {
+        const probe = (lo + hi) >> 1
+        const box = (content.children[probe] as HTMLElement).getBoundingClientRect()
+        if (box.bottom <= middle) {
+          lo = probe + 1
+        } else if (box.top >= middle) {
+          hi = probe - 1
+        } else {
+          center = probe
+          break
+        }
+      }
+      if (lo > hi) {
+        center = Math.min(total - 1, Math.max(0, lo))
+      }
+      start = Math.max(0, center - Math.floor(ROW_WINDOW / 2))
+      end = Math.min(total, start + ROW_WINDOW)
+      if (end - start < ROW_WINDOW) {
+        start = Math.max(0, end - ROW_WINDOW)
+      }
+    }
+    const current = rowRangeRef.current
+    const desiredCenter = start + Math.floor((end - start) / 2)
+    const currentCenter = current.start + Math.floor((current.end - current.start) / 2)
+    if (
+      !nearBottom &&
+      el.scrollTop >= STICKY_THRESHOLD &&
+      current.end > current.start &&
+      Math.abs(desiredCenter - currentCenter) < 3
+    ) {
+      return
+    }
+    if (current.start === start && current.end === end) {
+      return
+    }
+    if (!nearBottom) {
+      const scrollRect = el.getBoundingClientRect()
+      let lo = 0
+      let hi = total - 1
+      let anchorIndex = total - 1
+      while (lo <= hi) {
+        const probe = (lo + hi) >> 1
+        const box = (content.children[probe] as HTMLElement).getBoundingClientRect()
+        if (box.bottom <= scrollRect.top) {
+          lo = probe + 1
+        } else {
+          anchorIndex = probe
+          hi = probe - 1
+        }
+      }
+      const anchorEl = content.children[anchorIndex] as HTMLElement | undefined
+      layoutAnchorRef.current = anchorEl
+        ? { index: anchorIndex, top: anchorEl.getBoundingClientRect().top - scrollRect.top }
+        : null
+    }
+    setRowRange({ start, end })
+  }, [virtualizeRows])
 
   const scheduleCardWindow = useCallback(() => {
     if (typeof window === 'undefined' || cardRafRef.current) {
@@ -204,8 +312,9 @@ export const MessageList = ({
     cardRafRef.current = window.requestAnimationFrame(() => {
       cardRafRef.current = 0
       updateCardWindow()
+      updateRowWindow()
     })
-  }, [updateCardWindow])
+  }, [updateCardWindow, updateRowWindow])
 
   useEffect(() => {
     return () => {
@@ -248,7 +357,8 @@ export const MessageList = ({
     scrollTopRef.current = el.scrollTop
     reportAtBottom(true)
     updateCardWindow()
-  }, [reportAtBottom, updateCardWindow])
+    updateRowWindow()
+  }, [reportAtBottom, updateCardWindow, updateRowWindow])
 
   useEffect(() => {
     if (scrollToBottomRef) {
@@ -261,18 +371,66 @@ export const MessageList = ({
     }
   }, [jumpToBottom, scrollToBottomRef])
 
-  // 消息集合变化后按当前滚动位置重新计算卡片窗口。
+  // 消息集合变化后按当前滚动位置重新计算卡片/消息窗口。
   useLayoutEffect(() => {
     updateCardWindow()
-  }, [messagesVersion, isMobile, updateCardWindow])
+    updateRowWindow()
+  }, [messagesVersion, versions, isMobile, updateCardWindow, updateRowWindow])
 
-  // 卡片窗口变化导致高度变化时，保持视口顶部锚定的消息不动。
+  // 记录已挂载消息的真实高度，卸载后用它撑住占位空间。
   useLayoutEffect(() => {
-    const anchor = cardAnchorRef.current
+    if (!virtualizeRows) {
+      return
+    }
+    const measure = (element: HTMLElement, index: number) => {
+      const message = messagesRef.current[index]
+      if (!message) {
+        return
+      }
+      const height = element.getBoundingClientRect().height
+      if (height > 0) {
+        rowHeightsRef.current.set(message.id, height)
+      }
+    }
+    const content = contentRef.current
+    if (!content) {
+      return
+    }
+    if (typeof ResizeObserver === 'undefined') {
+      for (let index = rowRange.start; index < rowRange.end; index += 1) {
+        const element = content.children[index] as HTMLElement | undefined
+        if (element) {
+          measure(element, index)
+        }
+      }
+      return
+    }
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const element = entry.target as HTMLElement
+        const index = Number(element.dataset.messageIndex)
+        if (Number.isFinite(index)) {
+          measure(element, index)
+        }
+      }
+    })
+    for (let index = rowRange.start; index < rowRange.end; index += 1) {
+      const element = content.children[index] as HTMLElement | undefined
+      if (element) {
+        measure(element, index)
+        observer.observe(element)
+      }
+    }
+    return () => observer.disconnect()
+  }, [virtualizeRows, rowRange.start, rowRange.end, messagesVersion, versions])
+
+  // 消息/卡片窗口变化导致高度变化时，保持视口顶部锚定的消息不动。
+  useLayoutEffect(() => {
+    const anchor = layoutAnchorRef.current
     if (!anchor) {
       return
     }
-    cardAnchorRef.current = null
+    layoutAnchorRef.current = null
     const el = scrollRef.current
     const content = contentRef.current
     const child = content?.children[anchor.index] as HTMLElement | undefined
@@ -285,7 +443,7 @@ export const MessageList = ({
       el.scrollTop += delta
       scrollTopRef.current = el.scrollTop
     }
-  }, [cardRange])
+  }, [cardRange, rowRange])
 
   // 内容、键盘和输入框高度变化时，继续遵循当前跟随状态。
   useLayoutEffect(() => {
@@ -336,8 +494,13 @@ export const MessageList = ({
         start: Math.max(0, messages.length - CARD_WINDOW),
         end: messages.length,
       })
+      setRowRange({
+        start: Math.max(0, messages.length - ROW_WINDOW),
+        end: messages.length,
+      })
       scrollToBottom()
       updateCardWindow()
+      updateRowWindow()
       return
     }
     if (!streaming) {
@@ -362,6 +525,18 @@ export const MessageList = ({
     if (userIndex >= 0 && (userIndex !== anchorRef.current?.index || !wasStreaming)) {
       anchorRef.current = { index: userIndex }
       stickyRef.current = false
+      if (virtualizeRows) {
+        setRowRange((previous) => {
+          if (userIndex >= previous.start && userIndex < previous.end) {
+            return previous
+          }
+          const start = Math.max(
+            0,
+            Math.min(userIndex - 2, messages.length - ROW_WINDOW)
+          )
+          return { start, end: Math.min(messages.length, start + ROW_WINDOW) }
+        })
+      }
       pinAnchor()
       return
     }
@@ -369,7 +544,7 @@ export const MessageList = ({
       stickyRef.current = true
       scrollToBottom()
     }
-  }, [session.id, lastMessageId, streaming, messages, pinAnchor, scrollToBottom, updateCardWindow])
+  }, [session.id, lastMessageId, streaming, messages, pinAnchor, scrollToBottom, updateCardWindow, updateRowWindow, virtualizeRows])
 
   useEffect(closeSearchPanel, [session.id, lastMessageId])
 
@@ -581,6 +756,53 @@ export const MessageList = ({
   const uploadRetryId = getUploadRetryId(messages, streaming)
   // 群聊窗口由后端按座位分别应答，暂不支持编辑/重新生成；只读会话同理。
   const editable = !session.readOnly && session.threadKind !== 'group'
+  const renderMessage = (message: Message, index: number) =>
+    message.role === 'tombstone' ? (
+      <TombstoneNotice
+        key={message.id}
+        sessionId={session.id}
+        message={message}
+        isFirst={index === 0}
+        busy={streaming}
+      />
+    ) : message.role === 'user' ? (
+      <UserMessage
+        key={message.id}
+        sessionId={session.id}
+        message={message}
+        retryUploadId={uploadRetryId}
+        isFirst={index === 0}
+        isLast={index === lastIndex || index === lastIndex - 1}
+        busy={streaming}
+        editable={editable}
+        versions={versions.get(message.id) ?? EMPTY_VERSIONS}
+        onSelectVersion={selectVersion}
+      />
+    ) : (
+      <AssistantMessage
+        key={message.id}
+        sessionId={session.id}
+        message={message}
+        isLast={index === lastIndex}
+        renderCards={index >= cardRange.start && index < cardRange.end}
+        streaming={streaming && index === lastIndex}
+        busy={streaming}
+        showSpeaker={session.threadKind === 'group'}
+        editable={editable}
+        versions={versions.get(message.id) ?? EMPTY_VERSIONS}
+        onSelectVersion={selectVersion}
+        stScripts={stScriptsFor(message.characterId ?? session.characterId)}
+        stDepth={lastIndex - index}
+        stHtml={stHtml}
+        stVariables={stVariablesFor(message)}
+        stPanels={session.st?.panels}
+        stAuthor={session.st?.author}
+        stAuthorMessages={authorMessages}
+        cardFeatures={cardFeatures}
+        cardWriteContext={cardWriteContext}
+        threadId={session.threadId}
+      />
+    )
   return (
     <MarkdownMacroNamesContext.Provider value={macroNames}>
       <ScrollToBottomContext.Provider value={scrollToBottom}>
@@ -589,54 +811,30 @@ export const MessageList = ({
           <CardAppChatContext.Provider value={cardChat}>
           <CardAppCharacterContext.Provider value={cardCharacter}>
             <div ref={contentRef} className={styles.column}>
-              {messages.map((message, index) =>
-                message.role === 'tombstone' ? (
-                  <TombstoneNotice
+              {messages.map((message, index) => {
+                if (!virtualizeRows) {
+                  return renderMessage(message, index)
+                }
+                const mounted =
+                  index >= rowRange.start && index < rowRange.end
+                return (
+                  <div
                     key={message.id}
-                    sessionId={session.id}
-                    message={message}
-                    isFirst={index === 0}
-                    busy={streaming}
-                  />
-                ) : message.role === 'user' ? (
-                  <UserMessage
-                    key={message.id}
-                    sessionId={session.id}
-                    message={message}
-                    retryUploadId={uploadRetryId}
-                    isFirst={index === 0}
-                    isLast={index === lastIndex || index === lastIndex - 1}
-                    busy={streaming}
-                    editable={editable}
-                    versions={versions.get(message.id) ?? EMPTY_VERSIONS}
-                    onSelectVersion={selectVersion}
-                  />
-                ) : (
-                  <AssistantMessage
-                    key={message.id}
-                    sessionId={session.id}
-                    message={message}
-                    isLast={index === lastIndex}
-                    renderCards={index >= cardRange.start && index < cardRange.end}
-                    streaming={streaming && index === lastIndex}
-                    busy={streaming}
-                    showSpeaker={session.threadKind === 'group'}
-                    editable={editable}
-                    versions={versions.get(message.id) ?? EMPTY_VERSIONS}
-                    onSelectVersion={selectVersion}
-                    stScripts={stScriptsFor(message.characterId ?? session.characterId)}
-                    stDepth={lastIndex - index}
-                    stHtml={stHtml}
-                    stVariables={stVariablesFor(message)}
-                    stPanels={session.st?.panels}
-                    stAuthor={session.st?.author}
-                    stAuthorMessages={authorMessages}
-                    cardFeatures={cardFeatures}
-                    cardWriteContext={cardWriteContext}
-                    threadId={session.threadId}
-                  />
+                    data-message-index={index}
+                    style={
+                      mounted
+                        ? undefined
+                        : {
+                            height:
+                              rowHeightsRef.current.get(message.id) ??
+                              ROW_ESTIMATE_HEIGHT,
+                          }
+                    }
+                  >
+                    {mounted ? renderMessage(message, index) : null}
+                  </div>
                 )
-              )}
+              })}
             </div>
           </CardAppCharacterContext.Provider>
           </CardAppChatContext.Provider>
