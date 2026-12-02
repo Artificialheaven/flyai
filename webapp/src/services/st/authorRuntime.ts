@@ -220,7 +220,9 @@ export const authorRuntimeMessages = (
   messages: readonly Message[]
 ): AuthorRuntimeMessage[] => {
   const out: AuthorRuntimeMessage[] = []
-  for (const message of messages) {
+  // 从尾部倒序收集到 MAX_MESSAGES 条即停：长会话流式更新时避免每次遍历全部历史。
+  for (let index = messages.length - 1; index >= 0 && out.length < MAX_MESSAGES; index -= 1) {
+    const message = messages[index]
     if (message.role === 'user') {
       out.push({
         id: message.id,
@@ -249,7 +251,7 @@ export const authorRuntimeMessages = (
       extra: message.stExtra,
     })
   }
-  return out.slice(-MAX_MESSAGES)
+  return out.reverse()
 }
 
 /**

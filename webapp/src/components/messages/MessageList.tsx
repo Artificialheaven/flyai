@@ -77,6 +77,8 @@ export const MessageList = ({
     start: Math.max(0, messages.length - CARD_WINDOW),
     end: messages.length,
   }))
+  const cardRangeRef = useRef(cardRange)
+  cardRangeRef.current = cardRange
   const messagesVersion = `${messages.length}:${messages[0]?.id ?? ''}:${messages.at(-1)?.id ?? ''}`
   const [previousVersions, setPreviousVersions] = useState(() =>
     buildMessageVersions(session, new Map())
@@ -151,6 +153,21 @@ export const MessageList = ({
       if (end - start < CARD_WINDOW) {
         start = Math.max(0, end - CARD_WINDOW)
       }
+    }
+    const current = cardRangeRef.current
+    const desiredCenter = start + Math.floor((end - start) / 2)
+    const currentCenter = current.start + Math.floor((current.end - current.start) / 2)
+    // 窗口中心移动不足 3 楼时保持原窗口，避免滚动时每经过一条消息就重建 iframe。
+    if (
+      !nearBottom &&
+      el.scrollTop >= STICKY_THRESHOLD &&
+      current.end > current.start &&
+      Math.abs(desiredCenter - currentCenter) < 3
+    ) {
+      return
+    }
+    if (current.start === start && current.end === end) {
+      return
     }
     // 卡片挂载/卸载会改变消息高度；记录视口顶部附近的消息，布局后把滚动位置补偿回来。
     if (!nearBottom) {
