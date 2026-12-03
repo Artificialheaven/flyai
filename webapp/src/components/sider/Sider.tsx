@@ -414,16 +414,39 @@ type SessionItemProps = {
   onOpen?: () => void
 }
 
-/** 移动端抽屉：浮在页面上方，点空白区域关闭。 */
+/** 抽屉滑入/滑出动画时长，与 Sider.module.css 里的 keyframes 保持一致 */
+const DRAWER_ANIMATION_MS = 260
+
+/** 移动端抽屉：浮在页面上方，从左滑入；点空白区域关闭，关闭时先滑出再卸载。 */
 export const MobileSider = () => {
   const open = useMobileSider((state) => state.open)
-  if (!open) {
+  const [mounted, setMounted] = useState(open)
+  const [closing, setClosing] = useState(false)
+
+  useEffect(() => {
+    if (open) {
+      setClosing(false)
+      setMounted(true)
+      return
+    }
+    if (!mounted) {
+      return
+    }
+    setClosing(true)
+    const timer = window.setTimeout(() => {
+      setMounted(false)
+      setClosing(false)
+    }, DRAWER_ANIMATION_MS)
+    return () => window.clearTimeout(timer)
+  }, [open, mounted])
+
+  if (!mounted) {
     return null
   }
   return (
     <>
       <div className={styles.drawerMask} onClick={closeMobileSider} />
-      <div className={styles.drawer}>
+      <div className={clsx(styles.drawer, closing && styles.drawerClosing)}>
         <Sider mobile />
       </div>
     </>

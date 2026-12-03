@@ -41,6 +41,7 @@ import { stopReadAloud } from '../services/speech/readAloud.js'
 import { CollapsedSider } from '../components/sider/CollapsedSider.js'
 import { closeMobileSider, useMobileSider } from '../components/sider/mobileSiderState.js'
 import { MobileSider, Sider } from '../components/sider/Sider.js'
+import { useSwipeToOpenSider } from '../components/sider/useSwipeToOpenSider.js'
 import { BackgroundLayer } from '../components/background/BackgroundLayer.js'
 import { clearBackground, loadBackground } from '../services/background.js'
 import styles from './App.module.css'
@@ -64,6 +65,8 @@ export const App = () => {
     state.activeId === null ? false : state.sessionLoadErrors[state.activeId] === true
   )
   const frameRef = useMobileViewport(isMobile)
+  // 主界面向左滑动打开侧边栏抽屉
+  const mainRef = useSwipeToOpenSider(isMobile)
   const streaming = useChatStore((state) =>
     state.activeId === null ? false : Object.hasOwn(state.streaming, state.activeId)
   )
@@ -183,7 +186,7 @@ export const App = () => {
       <div ref={frameRef} className={styles.frame}>
         <BackgroundLayer />
         {isMobile ? <MobileSider /> : siderCollapsed ? null : <Sider />}
-        <main className={styles.main}>
+        <main ref={mainRef} className={styles.main}>
           {saveError ? (
             <div className={styles.saveError} role="alert">
               <span>{t('sessionSaveFailed')}</span>
