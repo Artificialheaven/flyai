@@ -200,6 +200,26 @@ describe('buildAuthorDoc', () => {
     expect(shim).toContain('new Proxy(jq')
   })
 
+  it('retrieveDisplayedMessage 返回镜像楼层的 jQuery 实例', () => {
+    const doc = buildAuthorDoc({
+      html: '<div data-yzdj></div>',
+      author: AUTHOR,
+      messages: [{ role: 'assistant', text: '[[开场白]]' }],
+    })
+    const shim = [...doc.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+      .map((match) => match[1])
+      .find((source) => source.includes('window.triggerSlash'))
+    expect(shim).toBeTruthy()
+    // 上游语义是「已渲染 DOM 的 jQuery 实例」；卡内开场白脚本直接 .html()
+    // 替换占位符，返回字符串会抛 TypeError。
+    expect(shim).toContain('.mes[mesid="')
+    expect(shim).toContain('.mes_text')
+    expect(shim).toContain('typeof window.$ === \'function\' ? window.$(el) : el')
+    // 镜像里没有对应楼层时仍返回可 .html() 的节点，而不是字符串。
+    expect(shim).toContain("el.textContent = list.length ? String(list[0].message || '') : ''")
+    expect(() => new Function(shim as string)).not.toThrow()
+  })
+
   it('注入 TavernHelper / context 扩展 / locks / 静默生成桥', () => {
     const doc = buildAuthorDoc({
       html: '<div data-yzdj></div>',

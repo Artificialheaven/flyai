@@ -205,7 +205,7 @@ const PanelBody = ({
       return []
     }
     const variables = { stat_data: statData ?? {} }
-    return effectivePanels
+    const items = effectivePanels
       .map((panel) => {
         const html = renderPanel(
           panel.token, panelScripts, variables, macroNames
@@ -230,6 +230,18 @@ const PanelBody = ({
         }
       })
       .filter((item) => item.html.trim() || item.author)
+    // 整页状态面板（app）会独占 CardAppFrame，作者脚本没有入口；补一个只跑
+    // 作者运行时的合成条目，让开场白表单 / 悬浮球等脚本仍能执行。
+    if (hasAuthorScripts && !items.some((item) => item.author)) {
+      items.push({
+        key: '__author_runtime__',
+        title: t('statusPanelTitle'),
+        html: '',
+        author: true,
+        app: false,
+      })
+    }
+    return items
   }, [htmlEnabled, statData, hasAuthorScripts, effectivePanels, panelScripts, macroNames, t])
   const rows = useMemo(() => (statData ? statDataRows(statData) : []), [statData])
   const [globalVariables, setGlobalVariables] = useState<Record<string, unknown> | null>(null)

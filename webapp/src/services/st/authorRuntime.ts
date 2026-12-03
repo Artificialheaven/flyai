@@ -1774,11 +1774,30 @@ const buildShim = ({
   window.getCharAvatar = function(){ return CHARACTER.avatar; };
   window.getCurrentPersonaName = function(){ return USER_NAME; };
   window.getCurrentPersonaId = function(){ return ''; };
+  // 上游返回指定楼层「已渲染 DOM」的 jQuery 实例，卡内脚本会直接
+  // .html() 读取或替换（典型：开场白表单把 [[开场白]] 占位符换成 UI）。
+  // 作者运行时的 #chat 里已有同构的 .mes[mesid] > .mes_text 镜像，
+  // 直接返回它，卡内注入的 UI 才会真正挂到可见 DOM 上；找不到时退化为
+  // 携带镜像原文的游离节点，保证 .html() / indexOf 等用法不抛异常。
   window.retrieveDisplayedMessage = function(id){
-    var list = STCORE.getChatMessages(
-      MESSAGES, [id], {}, { charName: CHARACTER.name, userName: USER_NAME }
-    );
-    return list.length ? String(list[0].message || '') : '';
+    var index = Number(id);
+    var el = null;
+    if (isFinite(index) && index >= 0) {
+      try {
+        el = document.querySelector(
+          '.mes[mesid="' + Math.floor(index) + '"] .mes_text'
+        );
+      } catch (e) {}
+    }
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'mes_text';
+      var list = STCORE.getChatMessages(
+        MESSAGES, [id], {}, { charName: CHARACTER.name, userName: USER_NAME }
+      );
+      el.textContent = list.length ? String(list[0].message || '') : '';
+    }
+    return typeof window.$ === 'function' ? window.$(el) : el;
   };
 
   var GLOBAL_VARS = ${escapeForScript(JSON.stringify(

@@ -361,12 +361,22 @@ class SourceRegistry {
  * 引用之后的空白（含换行）仍留在被引用的块里，所以 [citation:N] 插在块尾空白之前。
  */
 const joinTextBlocks = (
-  blocks: { text: string; citations?: TextCitation[] }[],
+  blocks: { text: string; citations?: TextCitation[]; breakBefore?: boolean }[],
   registry: SourceRegistry
 ) => {
   let markdown = ''
   let text = ''
   for (const block of blocks) {
+    // 被思考/工具隔开的两段正文属于同一轮回答，但视觉上另起一段。
+    if (block.breakBefore && markdown) {
+      const separator = markdown.endsWith('\n\n')
+        ? ''
+        : markdown.endsWith('\n')
+          ? '\n'
+          : '\n\n'
+      markdown += separator
+      text += separator
+    }
     text += block.text
     const indexes = new Set<number>()
     for (const citation of block.citations ?? []) {
@@ -425,7 +435,14 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
   const steps: Step[] = []
   const mergedSearch = new Map<ServerToolKind, SearchStep>()
   let mergedThinking: ThinkingStep | null = null
-  let pendingText: { index: number; text: string; citations?: TextCitation[] }[] = []
+  let pendingText: {
+    index: number
+    text: string
+    citations?: TextCitation[]
+    breakBefore?: boolean
+  }[] = []
+  /** 上一次非正文块之后还没遇到新的正文：下一段正文前需要空行分隔 */
+  let textBreak = false
 
   // 来源编号按搜索结果、打开的网页在回复中出现的顺序，与正文引用无关
   for (const block of reply.blocks) {
@@ -451,17 +468,6 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
     }
   }
 
-  const flushPreamble = () => {
-    if (pendingText.length === 0) {
-      return
-    }
-    const { markdown } = joinTextBlocks(pendingText, registry)
-    if (markdown.trim()) {
-      steps.push({ type: 'text', key: `text-${pendingText[0].index}`, markdown })
-    }
-    pendingText = []
-  }
-
   reply.blocks.forEach((block, index) => {
     // 模板统一由 describeReply 展示，不能混入模型正文或工具步骤前的说明文字。
     if (block.type === 'text' && block.isTemplate) {
@@ -471,22 +477,31 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
       mergedThinking = null
     }
     if (block.type === 'text') {
-      pendingText.push({ index, text: block.text, citations: block.citations })
+      // 正文不再按工具轮拆成「过程性文字」：模型在工具调用前后写的内容
+      // 都是同一轮回答的正文，全部进 answer，用空行分段。
+      pendingText.push({
+        index,
+        text: block.text,
+        citations: block.citations,
+        ...(textBreak ? { breakBefore: true } : {}),
+      })
+      textBreak = false
       return
+    }
+    if (pendingText.length > 0) {
+      textBreak = true
     }
     if (block.type === 'thinking') {
       // 相邻思考块沿用同一个圆点和 Markdown；原始块与签名不变。
       if (mergedThinking) {
         mergedThinking.blocks.push(block)
       } else if (block.thinking) {
-        flushPreamble()
         mergedThinking = { type: 'thinking', key: `thinking-${index}`, blocks: [block] }
         steps.push(mergedThinking)
       }
       return
     }
     if (block.type === 'tool') {
-      flushPreamble()
       // 流结束后仍未收到 tool_end 的调用（停止、断流）按失败态展示。
       const status = block.status === 'wip' && !streaming ? 'failed' : block.status
       const search =
@@ -555,7 +570,6 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
     ) {
       return
     }
-    flushPreamble()
     const { kind, input } = block
     const status = getStatus(result, streaming)
     const last = steps.at(-1)
