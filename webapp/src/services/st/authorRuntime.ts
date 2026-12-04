@@ -123,12 +123,12 @@ const STORY_CATALOG_BLOBS = 8
 const STORY_CATALOG_MIN_BLOB = 2000
 
 const catalogToUidMap = (catalog: unknown): StoryUidMap | null => {
-  if (!catalog || typeof catalog !== 'object') return null
+  if (!catalog || typeof catalog !== 'object') {return null}
   const root = catalog as Record<string, unknown>
-  if (!Array.isArray(root.OWNED_PLOT_UIDS)) return null
+  if (!Array.isArray(root.OWNED_PLOT_UIDS)) {return null}
   const byTitle: Record<string, number> = {}
   const visit = (node: unknown, depth: number) => {
-    if (!node || typeof node !== 'object' || depth > 6) return
+    if (!node || typeof node !== 'object' || depth > 6) {return}
     if (Array.isArray(node)) {
       node.forEach((item) => visit(item, depth + 1))
       return
@@ -147,14 +147,14 @@ const catalogToUidMap = (catalog: unknown): StoryUidMap | null => {
     }
     for (const key of Object.keys(entry)) {
       const value = entry[key]
-      if (value && typeof value === 'object') visit(value, depth + 1)
+      if (value && typeof value === 'object') {visit(value, depth + 1)}
     }
   }
   visit(root, 0)
   const owned: number[] = []
   for (const raw of root.OWNED_PLOT_UIDS) {
     const uid = Number(raw)
-    if (Number.isFinite(uid) && uid >= 0 && !owned.includes(uid)) owned.push(uid)
+    if (Number.isFinite(uid) && uid >= 0 && !owned.includes(uid)) {owned.push(uid)}
   }
   return { byTitle, owned }
 }
@@ -184,7 +184,7 @@ const storyUidMapForAuthor = (
   author: StAuthorPayload
 ): StoryUidMap | null => {
   const cached = storyUidCache.get(author)
-  if (cached !== undefined) return cached
+  if (cached !== undefined) {return cached}
   const map = storyUidMapFromScripts(author.scripts)
   storyUidCache.set(author, map)
   return map
@@ -193,23 +193,23 @@ const storyUidMapForAuthor = (
 export const storyUidMapFromScripts = (
   scripts: readonly { content?: string | null }[] | null | undefined
 ): StoryUidMap | null => {
-  if (!scripts || scripts.length === 0) return null
+  if (!scripts || scripts.length === 0) {return null}
   for (const script of scripts) {
     const text = script && typeof script.content === 'string' ? script.content : ''
-    if (!text || !text.includes('OWNED_PLOT_UIDS')) continue
+    if (!text || !text.includes('OWNED_PLOT_UIDS')) {continue}
     const marker = 'atob("'
     let at = text.indexOf(marker)
     let tried = 0
     while (at >= 0 && tried < STORY_CATALOG_BLOBS) {
       const start = at + marker.length
       const end = text.indexOf('"', start)
-      if (end < 0) break
+      if (end < 0) {break}
       const blob = text.slice(start, end)
       at = text.indexOf(marker, end + 1)
-      if (blob.length < STORY_CATALOG_MIN_BLOB) continue
+      if (blob.length < STORY_CATALOG_MIN_BLOB) {continue}
       tried += 1
       const map = catalogToUidMap(decodeStoryCatalog(blob))
-      if (map && Object.keys(map.byTitle).length > 0) return map
+      if (map && Object.keys(map.byTitle).length > 0) {return map}
     }
   }
   return null
@@ -283,7 +283,7 @@ export const adaptAuthorSource = (source: string): string => {
     if (ch === '/' && next === '/') {
       flush()
       let end = source.indexOf('\n', i)
-      if (end < 0) end = source.length
+      if (end < 0) {end = source.length}
       parts.push({ code: false, text: source.slice(i, end) })
       i = end
       continue
@@ -2304,7 +2304,7 @@ const buildShim = ({
   };
   window.substituteParams = function(value){
     if (typeof value !== 'string') return value;
-    return value.replace(/\{\{([^{}]+)\}\}/g, function(all, expr){
+    return value.replace(/\\{\\{([^{}]+)\\}\\}/g, function(all, expr){
       var body = String(expr).replace(/^\\s+|\\s+$/g, '');
       var lower = body.toLowerCase();
       if (lower === 'char' || lower === 'charname') return CHARACTER.name;

@@ -1,6 +1,7 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["typescript", "import", "react"],
+  "ignorePatterns": ["src/services/st/vendor/**"],
   "categories": {
     "correctness": "off"
   },
@@ -58,7 +59,9 @@
     "no-unused-vars": [
       "error",
       {
-        "caughtErrors": "none"
+        "caughtErrors": "none",
+        "argsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_"
       }
     ],
     "no-useless-backreference": "error",

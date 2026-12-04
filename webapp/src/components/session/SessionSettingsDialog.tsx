@@ -89,8 +89,23 @@ export const SessionSettingsDialog = ({
   }
 
   useEffect(() => {
-    if (scoped) {
-      void loadScoped()
+    if (!scoped) {
+      return
+    }
+    let cancelled = false
+    void fetchSessionDetail(sessionId)
+      .then((detail) => {
+        if (cancelled) {
+          return
+        }
+        const seat = detail.members.find((member) => !member.is_user)
+        setScopedChar(detail.scoped ? seat?.override ?? detail.character : null)
+      })
+      .catch(() => {
+        // 详情拉取失败不阻塞其他设置
+      })
+    return () => {
+      cancelled = true
     }
   }, [scoped, sessionId])
 

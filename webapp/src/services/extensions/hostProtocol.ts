@@ -54,7 +54,7 @@ export const RPC_CAPABILITIES: Record<string, string | undefined> = {
 }
 
 export const isExtMessage = (data: unknown): data is ExtMessage => {
-  if (!data || typeof data !== 'object') return false
+  if (!data || typeof data !== 'object') {return false}
   const message = data as ExtMessage
   return message.ns === EXT_NS && message.v === EXT_VERSION && typeof message.type === 'string'
 }
@@ -69,6 +69,6 @@ export const messageTooLarge = (data: unknown): boolean => {
 
 export const hasCapability = (capabilities: string[], method: string): boolean => {
   const required = RPC_CAPABILITIES[method]
-  if (!required) return true
+  if (!required) {return true}
   return capabilities.includes(required)
 }

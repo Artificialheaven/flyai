@@ -1476,7 +1476,7 @@ describe('L4 授权能力', () => {
     storage.removeItem('missing')
     const message = posted.find((item) => item.type === 'flyai-card-metadata-set')
     expect(
-      (message?.metadata as { __flyai_storage_local?: unknown }).__flyai_storage_local
+      (message?.metadata as { __flyai_storage_local?: unknown } | undefined)?.__flyai_storage_local
     ).toEqual({ k: 'v' })
   })
 

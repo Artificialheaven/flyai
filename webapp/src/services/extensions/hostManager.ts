@@ -3,6 +3,7 @@ import { deviceKind } from '../device.js'
 import { listWorlds, getWorld } from '../flyai/lore.js'
 import { proxyNet, writeSessionMvu } from '../flyai/st.js'
 import { request } from '../flyai/client.js'
+import { askConfirm } from '../../components/base/confirmState.js'
 import { showToast } from '../../components/base/toastState.js'
 import { useExtensionErrors, useExtensionWidgets } from './widgets.js'
 import type { ExtensionHostState } from './types.js'
@@ -37,12 +38,12 @@ const b64 = (text: string): string => {
 const unb64 = (text: string): string => {
   const binary = atob(text)
   const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+  for (let i = 0; i < binary.length; i += 1) {bytes[i] = binary.charCodeAt(i)}
   return new TextDecoder().decode(bytes)
 }
 
 const messageText = (content: unknown): string => {
-  if (typeof content === 'string') return content
+  if (typeof content === 'string') {return content}
   if (Array.isArray(content)) {
     return content
       .map((part) => (part && typeof part === 'object' && 'text' in part ? String((part as { text?: unknown }).text ?? '') : ''))
@@ -121,16 +122,15 @@ class ExtensionHostManager {
     }
     this.destroy()
     this.sessionId = sessionId
-    if (!sessionId) return
+    if (!sessionId) {return}
     let data: { extensions: ExtensionHostState[]; enabled: boolean }
     try {
       data = await extClient.listEnabledExtensions()
-    } catch (error) {
-      console.warn('[extensions] load failed', error)
+    } catch {
       return
     }
-    if (!data.enabled || data.extensions.length === 0) return
-    if (this.sessionId !== sessionId) return
+    if (!data.enabled || data.extensions.length === 0) {return}
+    if (this.sessionId !== sessionId) {return}
 
     this.container = document.createElement('div')
     this.container.setAttribute('data-flyai-ext-host', '1')
@@ -155,7 +155,7 @@ class ExtensionHostManager {
   }
 
   private mountOne(state: ExtensionHostState, snapshot: ExtensionSnapshot): void {
-    if (!state.js || !this.container) return
+    if (!state.js || !this.container) {return}
     const mounted: Mounted = {
       state,
       iframe: document.createElement('iframe'),
@@ -176,7 +176,7 @@ class ExtensionHostManager {
   }
 
   private watchStore(): void {
-    if (this.unsub) return
+    if (this.unsub) {return}
     this.lastActive = useChatStore.getState().activeId || ''
     this.unsub = useChatStore.subscribe((state) => {
       if (state.activeId && state.activeId !== this.lastActive) {
@@ -209,16 +209,16 @@ class ExtensionHostManager {
 
   private broadcastSnapshot(): void {
     for (const item of this.mounted.values()) {
-      if (!item.ready) continue
+      if (!item.ready) {continue}
       this.emitTo(item, 'CHAT_CHANGED', { chatId: this.sessionId })
     }
   }
 
   private onMessage = (event: MessageEvent): void => {
     const data = event.data
-    if (!isExtMessage(data) || messageTooLarge(data)) return
+    if (!isExtMessage(data) || messageTooLarge(data)) {return}
     const mounted = [...this.mounted.values()].find((item) => item.iframe.contentWindow === event.source)
-    if (!mounted) return
+    if (!mounted) {return}
     if (data.type === 'ready') {
       mounted.ready = true
       this.sendTo(mounted, 'settings', undefined, { settings: mounted.settings })
@@ -232,9 +232,8 @@ class ExtensionHostManager {
       const text = String((data as ExtMessage & { message?: string }).message || '')
       if (text) {
         mounted.errors.push(text)
-        if (mounted.errors.length > 50) mounted.errors.shift()
+        if (mounted.errors.length > 50) {mounted.errors.shift()}
         if ((data as { error?: boolean }).error) {
-          console.warn('[ext]', mounted.state.name, text)
           useExtensionErrors.getState().add(mounted.state.name, text)
         }
       }
@@ -243,11 +242,11 @@ class ExtensionHostManager {
     if (data.type === 'rpc-result' || data.type === 'rpc') {
       if (data.type === 'rpc-result') {
         const pending = data.id ? this.pending.get(data.id) : undefined
-        if (!pending) return
+        if (!pending) {return}
         this.pending.delete(data.id as string)
         clearTimeout(pending.timer)
-        if (data.error) pending.reject(new Error(data.error.message || 'RPC failed'))
-        else pending.resolve(data.result)
+        if (data.error) {pending.reject(new Error(data.error.message || 'RPC failed'))}
+        else {pending.resolve(data.result)}
         return
       }
       void this.handleRpc(mounted, data)
@@ -323,11 +322,11 @@ class ExtensionHostManager {
           const messages = Array.isArray(params.messages) ? params.messages : []
           const quiet = String(params.quiet_prompt || params.prompt || params.quietPrompt || '')
           const body: Record<string, unknown> = { purpose: 'extension', max_tokens: Number(params.max_tokens) || 0 }
-          if (messages.length) body.messages = messages
-          else body.messages = [
+          if (messages.length) {body.messages = messages}
+          else {body.messages = [
             { role: 'system', content: String(params.system_prompt || '') },
             { role: 'user', content: quiet || '请生成一段文本。' },
-          ]
+          ]}
           const result = await request<{ text?: string; content?: string }>(
             `/api/sessions/${encodeURIComponent(this.sessionId)}/author/generate`,
             { method: 'POST', body: JSON.stringify(body) }
@@ -352,7 +351,7 @@ class ExtensionHostManager {
           return
         }
         case 'ui.popup': {
-          const ok = window.confirm(String(params.message || ''))
+          const ok = await askConfirm(String(params.message || ''))
           reply({ result: ok ? 1 : 0 })
           return
         }
@@ -368,7 +367,7 @@ class ExtensionHostManager {
         }
         case 'http.fetch': {
           const url = new URL(String(params.url || ''), location.href)
-          if (url.origin !== location.origin) throw new Error('cross-origin fetch must use net.fetch')
+          if (url.origin !== location.origin) {throw new Error('cross-origin fetch must use net.fetch')}
           const response = await fetch(url.href, {
             method: String(params.method || 'GET'),
             headers: (params.headers as Record<string, string>) || {},
@@ -419,7 +418,7 @@ class ExtensionHostManager {
         }
         case 'slash.execute': {
           const runner = (mounted.iframe.contentWindow as unknown as { __FLYAI_EXT_HOST__?: { executeSlash?: (text: string) => Promise<unknown> } })?.__FLYAI_EXT_HOST__
-          if (!runner?.executeSlash) throw new Error('slash runtime missing')
+          if (!runner?.executeSlash) {throw new Error('slash runtime missing')}
           const result = await runner.executeSlash(String(params.text || ''))
           reply({ result })
           return
@@ -449,18 +448,18 @@ class ExtensionHostManager {
 
   private emitAll(event: string, payload: unknown): void {
     for (const mounted of this.mounted.values()) {
-      if (mounted.ready) this.emitTo(mounted, event, payload)
+      if (mounted.ready) {this.emitTo(mounted, event, payload)}
     }
   }
 
   async runWidget(widget: { ext: string; command: string }): Promise<void> {
-    if (!widget.command) return
+    if (!widget.command) {return}
     const mounted = this.mounted.get(widget.ext)
-    if (!mounted?.ready) return
+    if (!mounted?.ready) {return}
     try {
       const result = await this.call(mounted, 'slash.execute', { text: widget.command })
       const value = (result as { result?: unknown })?.result
-      if (value !== undefined && value !== null && String(value).length > 0) showToast(String(value))
+      if (value !== undefined && value !== null && String(value).length > 0) {showToast(String(value))}
     } catch (error) {
       showToast(error instanceof Error ? error.message : String(error))
     }
@@ -469,13 +468,13 @@ class ExtensionHostManager {
   async executeSlash(text: string): Promise<boolean> {
     const name = text.trim().split(/\s+/)[0].replace(/^\//, '').toLowerCase()
     const command = slashCommands.get(name)
-    if (!command) return false
+    if (!command) {return false}
     const mounted = this.mounted.get(command.ext)
-    if (!mounted?.ready) return false
+    if (!mounted?.ready) {return false}
     try {
       const result = await this.call(mounted, 'slash.execute', { text })
       const value = (result as { result?: unknown })?.result
-      if (value !== undefined && value !== null && String(value).length > 0) showToast(String(value))
+      if (value !== undefined && value !== null && String(value).length > 0) {showToast(String(value))}
     } catch (error) {
       showToast(error instanceof Error ? error.message : String(error))
     }
@@ -511,7 +510,7 @@ class ExtensionHostManager {
     this.mounted.clear()
     useExtensionWidgets.getState().clearAll()
     useExtensionErrors.getState().clearAll()
-    for (const pending of this.pending.values()) window.clearTimeout(pending.timer)
+    for (const pending of this.pending.values()) {window.clearTimeout(pending.timer)}
     this.pending.clear()
     slashCommands.clear()
     if (this.container) {

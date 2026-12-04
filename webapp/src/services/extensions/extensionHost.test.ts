@@ -115,7 +115,19 @@ describe('host document', () => {
 describe('extension globals', () => {
   it('event bus waits async handlers and slash registers/executes', async () => {
     new Function(HOST_GLOBAL_SOURCE)()
-    const win = window as unknown as Record<string, any>
+    const win = window as unknown as Record<string, unknown> & {
+      eventSource: {
+        on: (event: string, fn: () => Promise<void>) => void
+        emitAndWait: (event: string) => Promise<void>
+      }
+      __FLYAI_EXT_HOST__: {
+        slash: {
+          SlashCommand: { fromProps: (props: Record<string, unknown>) => unknown }
+          SlashCommandParser: { addCommandObject: (cmd: unknown) => void }
+        }
+        executeSlash: (input: string) => Promise<string>
+      }
+    }
     const calls: string[] = []
     win.eventSource.on('X', async () => {
       await Promise.resolve()

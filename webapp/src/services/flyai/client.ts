@@ -1,4 +1,4 @@
-import { useAuth } from './auth.js'
+import { getAuthToken, notifySessionExpired } from './authBridge.js'
 import { getApiBase } from './runtimeConfig.js'
 
 /** 后端非 2xx 的统一错误类型，message 取 FastAPI 的 detail 中文文案 */
@@ -50,7 +50,7 @@ export const assetUrl = (url: string | null | undefined): string => {
 
 /** 带 Bearer 随机令牌的请求头；未登录时只返回空对象 */
 export const authHeaders = (): Record<string, string> => {
-  const token = useAuth.getState().token
+  const token = getAuthToken()
   return token ? { Authorization: `Bearer ${token}` } : {}
 }
 
@@ -130,7 +130,7 @@ export const request = async <T>(path: string, options: RequestOptions = {}): Pr
 
     if (!res.ok) {
       if (res.status === 401 && !silent401) {
-        useAuth.getState().handleSessionExpired()
+        notifySessionExpired()
       }
       if (RETRYABLE_STATUS.has(res.status) && attempt < attempts) {
         lastError = new FlyApiError(res.status, await readDetail(res), parseRetryAfter(res))
@@ -179,7 +179,7 @@ export const requestWithProgress = <T>(
         xhr.setRequestHeader(key, (options.headers || {})[key])
       }
       xhr.upload.onprogress = (event) => {
-        if (!options.onProgress) return
+        if (!options.onProgress) {return}
         // 发送完成只代表开始等服务器处理，留 6% 给服务端应用/落盘
         const percent = event.lengthComputable && event.total > 0
           ? Math.min(94, Math.round((event.loaded / event.total) * 94))
@@ -191,13 +191,13 @@ export const requestWithProgress = <T>(
       xhr.onabort = () => reject(new FlyApiError(0, '请求已取消'))
       xhr.onload = () => {
         if (xhr.status === 401) {
-          useAuth.getState().handleSessionExpired()
+          notifySessionExpired()
         }
         if (xhr.status < 200 || xhr.status >= 300) {
           let detail = `请求失败（HTTP ${xhr.status}）`
           try {
             const data = xhr.responseText ? JSON.parse(xhr.responseText) : null
-            if (data) detail = detailOf(data, xhr.status)
+            if (data) {detail = detailOf(data, xhr.status)}
           } catch {
             // 非 JSON 响应体走兜底文案
           }
@@ -285,7 +285,7 @@ export const uploadRequest = <T>(
         return
       }
       if (xhr.status === 401) {
-        useAuth.getState().handleSessionExpired()
+        notifySessionExpired()
       }
       let detail = `请求失败（HTTP ${xhr.status}）`
       try {
@@ -324,7 +324,7 @@ export const openEventStream = async (path: string, signal: AbortSignal): Promis
   })
   if (!res.ok) {
     if (res.status === 401) {
-      useAuth.getState().handleSessionExpired()
+      notifySessionExpired()
     }
     throw new FlyApiError(res.status, await readDetail(res))
   }
@@ -345,7 +345,7 @@ export const openStream = async (
   })
   if (!res.ok) {
     if (res.status === 401) {
-      useAuth.getState().handleSessionExpired()
+      notifySessionExpired()
     }
     throw new FlyApiError(res.status, await readDetail(res))
   }

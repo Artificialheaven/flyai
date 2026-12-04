@@ -142,8 +142,8 @@ export const getSessionConditional = async (
   }
   const detail = await hydrateCardBundle((await res.json()) as SessionDetail)
   const next = res.headers.get('ETag')
-  if (next) sessionEtags.set(sid, next)
-  else sessionEtags.delete(sid)
+  if (next) {sessionEtags.set(sid, next)}
+  else {sessionEtags.delete(sid)}
   return detail
 }
 

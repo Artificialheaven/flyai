@@ -661,11 +661,11 @@ class UserScope:
 
     def get_querier(self, character, world):
         """按角色/世界内容签名复用 LoreQuerier；内容变化即不命中，无需显式失效。"""
-        from .lore.diff import content_signature
+        from .lore.diff import querier_signature
         from .lore.query import LoreQuerier
 
-        csig = content_signature(character.to_dict()) if character is not None else ""
-        wsig = content_signature(world.to_dict()) if world is not None else ""
+        csig = querier_signature(character)
+        wsig = querier_signature(world)
         key = csig + ":" + wsig
         q = self._querier_cache.get(key)
         if q is None:

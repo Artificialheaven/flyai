@@ -11,6 +11,9 @@ import re
 from typing import List
 
 _LATIN_RE = re.compile(r"[a-z0-9]+")
+_CJK_RUN_RE = re.compile(
+    r"[\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff\uac00-\ud7af\uf900-\ufaff]+"
+)
 
 
 def _is_cjk(ch: str) -> bool:
@@ -27,11 +30,15 @@ def _is_cjk(ch: str) -> bool:
 def tokenize(text: str) -> List[str]:
     """文本 → token 列表（latin 词 + CJK unigram/bigram）。"""
     low = (text or "").lower()
+    if not low:
+        return []
     toks: List[str] = _LATIN_RE.findall(low)
-    cjk = [ch for ch in low if _is_cjk(ch)]
-    toks.extend(cjk)
-    for i in range(len(cjk) - 1):
-        toks.append(cjk[i] + cjk[i + 1])
+    runs = _CJK_RUN_RE.findall(low)
+    if runs:
+        cjk = "".join(runs)
+        toks.extend(cjk)
+        if len(cjk) > 1:
+            toks.extend(cjk[i:i + 2] for i in range(len(cjk) - 1))
     return toks
 
 
@@ -42,8 +49,9 @@ class BM25:
         self.k1 = k1
         self.b = b
         self.docs = [list(d) for d in docs_tokens]
+        self.doc_lens = [len(d) for d in self.docs]
         self.n = len(self.docs)
-        self.avgdl = (sum(len(d) for d in self.docs) / self.n) if self.n else 0.0
+        self.avgdl = (sum(self.doc_lens) / self.n) if self.n else 0.0
         self.tf: List[dict] = []
         self.df: dict = {}
         for d in self.docs:
@@ -62,18 +70,23 @@ class BM25:
     def scores(self, query_tokens) -> List[float]:
         """返回查询对每篇文档的 BM25 打分。"""
         out: List[float] = []
+        k1 = self.k1
+        b = self.b
+        avgdl = self.avgdl
+        idf = self.idf
         for i, freq in enumerate(self.tf):
-            dl = len(self.docs[i])
-            norm = (1 - self.b + self.b * dl / self.avgdl) if self.avgdl > 0 else 1.0
+            dl = self.doc_lens[i]
+            norm = (1 - b + b * dl / avgdl) if avgdl > 0 else 1.0
+            k1_norm = k1 * norm
             score = 0.0
             for t in query_tokens:
                 f = freq.get(t)
                 if not f:
                     continue
                 score += (
-                    self.idf.get(t, 0.0)
-                    * (f * (self.k1 + 1))
-                    / (f + self.k1 * norm)
+                    idf.get(t, 0.0)
+                    * (f * (k1 + 1))
+                    / (f + k1_norm)
                 )
             out.append(score)
         return out

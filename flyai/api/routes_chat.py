@@ -573,6 +573,7 @@ def _lore_depth_specs(querier, character, user_char, last_message,
 # ---- P3：发消息前自动召回（keep_turns 的配套）----
 
 _AUTO_RECALL_BUDGET = 1200   # 注入文本合计字符上限
+_AUTO_RECALL_CANDIDATE_CAP = 500  # 保留窗外最多参与 BM25 的最近候选消息数
 
 
 def _keep_start(messages, keep_turns) -> int:
@@ -630,13 +631,14 @@ async def build_auto_recall_block(*, state, sc, char_id, history, member,
 
     keep_turns = getattr(settings, "keep_turns", 0) or 0
     start = _keep_start(history, keep_turns)
+    if start <= 0:
+        return "", []
     window_text = " ".join(
         (m.content or "") for m in history[start:]
     )
 
     cands = []
-    p = 0
-    for idx, m in enumerate(history):
+    for idx, m in enumerate(history[:start]):
         if m.role not in ("user", "assistant") or m.hidden:
             continue
         if not _belongs_to_speaker(m, member, char_id):
@@ -646,12 +648,15 @@ async def build_auto_recall_block(*, state, sc, char_id, history, member,
             continue
         who = m.name or ("你" if m.role == "user" else "AI")
         ident = item_identity(cache_namespace, idx, text)
-        cands.append(Candidate(text=text, kind="message", position=p,
+        cands.append(Candidate(text=text, kind="message", position=0,
                                label=cache_namespace, who=who,
                                identity=ident, obj=idx))
-        p += 1
     if not cands:
         return "", []
+    if len(cands) > _AUTO_RECALL_CANDIDATE_CAP:
+        cands = cands[-_AUTO_RECALL_CANDIDATE_CAP:]
+    for p, cand in enumerate(cands):
+        cand.position = p
 
     get_emb = getattr(state, "get_embedder", None)
     embedder = get_emb() if get_emb else None

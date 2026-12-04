@@ -47,8 +47,7 @@ export const useExtensionErrors = create<ErrorState>((set) => ({
     }),
   clear: (ext) =>
     set((state) => {
-      const next = { ...state.errors }
-      delete next[ext]
+      const { [ext]: _dropped, ...next } = state.errors
       return { errors: next }
     }),
   clearAll: () => set({ errors: {} }),

@@ -78,7 +78,9 @@ export const ModelBillingDialog = ({
                 period.daily_start && period.daily_end
                   ? `${period.daily_start}–${period.daily_end}`
                   : ''
-              const crossMidnight = Boolean(daily && period.daily_start! > period.daily_end!)
+              const crossMidnight = Boolean(
+                period.daily_start && period.daily_end && period.daily_start > period.daily_end
+              )
               return (
                 <div key={index} className={styles.periodCard}>
                   <div className={styles.periodHead}>

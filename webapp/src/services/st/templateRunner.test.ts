@@ -2,16 +2,21 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createEjsRuntime } from './ejs.js'
 import { __sandboxRunnerSource } from './templateRunner.js'
 
-type Listener = (event: { data: unknown }) => void
+type SandboxDonePayload = {
+  type: string
+  cells: Record<string, string>
+  ops: Array<Record<string, unknown>>
+  errors: Array<Record<string, unknown>>
+}
 
 const withSandbox = async (
   run: (send: (payload: Record<string, unknown>) => void) => void
-): Promise<Record<string, unknown>[]> => {
-  const posted: Record<string, unknown>[] = []
-  let listener: Listener | null = null
+): Promise<SandboxDonePayload[]> => {
+  const posted: SandboxDonePayload[] = []
+  let listener: ((event: { data: unknown }) => void) | null = null
   const fakeWindow = {
     __ejsRuntime: createEjsRuntime(),
-    addEventListener: (_type: string, fn: Listener) => {
+    addEventListener: (_type: string, fn: (event: { data: unknown }) => void) => {
       listener = fn
     },
   }
@@ -19,14 +24,14 @@ const withSandbox = async (
   const previousParent = (globalThis as Record<string, unknown>).parent
   ;(globalThis as Record<string, unknown>).window = fakeWindow
   ;(globalThis as Record<string, unknown>).parent = {
-    postMessage: (message: Record<string, unknown>) => posted.push(message),
+    postMessage: (message: SandboxDonePayload) => posted.push(message),
   }
   try {
     new Function(__sandboxRunnerSource)()
     if (!listener) {
       throw new Error('runner 未注册 message 监听')
     }
-    run((payload) => (listener as Listener)({ data: payload }))
+    run((payload) => (listener as (event: { data: unknown }) => void)({ data: payload }))
     // runner 现在按单元格 await，等一个宏任务让 postMessage 落地
     await new Promise((resolve) => setTimeout(resolve, 0))
     return posted
@@ -68,7 +73,7 @@ describe('模板沙箱 runner', () => {
       })
     })
     expect(posted).toHaveLength(1)
-    const result = posted[0] as Record<string, any>
+    const result = posted[0]
     expect(result.type).toBe('done')
     expect(result.cells.c1).toBe('34')
     expect(result.ops).toEqual([
@@ -92,7 +97,7 @@ describe('模板沙箱 runner', () => {
         context: { messageId: 'm1', scopes: {}, escapeOutput: true },
       })
     })
-    const result = posted[0] as Record<string, any>
+    const result = posted[0]
     expect(result.type).toBe('done')
     expect(result.cells.c1).toBe('ok')
     expect(result.errors).toEqual([])
@@ -107,7 +112,7 @@ describe('模板沙箱 runner', () => {
         context: { messageId: 'm1', scopes: {}, escapeOutput: true },
       })
     })
-    const result = posted[0] as Record<string, any>
+    const result = posted[0]
     // 上游语义：输出侧注入无效，不应让模板报错（否则整条消息渲染失败）
     expect(result.cells.c1).toBe('falseok')
     expect(result.errors).toEqual([])
@@ -132,7 +137,7 @@ describe('模板沙箱 runner', () => {
         },
       })
     })
-    const result = posted[0] as Record<string, any>
+    const result = posted[0]
     expect(result.type).toBe('done')
     expect(result.cells.c1).toBe('【手机往来】十香：在吗')
     expect(result.errors).toEqual([])
@@ -151,7 +156,7 @@ describe('模板沙箱 runner', () => {
         },
       })
     })
-    const result = posted[0] as Record<string, any>
+    const result = posted[0]
     expect(result.cells.c1).toBe('7')
     expect(result.ops).toEqual([])
   })
@@ -165,7 +170,7 @@ describe('模板沙箱 runner', () => {
         context: { messageId: 'm1', scopes: { message: { html: '<b>x</b>' } } },
       })
     })
-    const result = posted[0] as Record<string, any>
+    const result = posted[0]
     expect(result.cells.c1).toBe('&lt;b&gt;x&lt;/b&gt;')
   })
 })

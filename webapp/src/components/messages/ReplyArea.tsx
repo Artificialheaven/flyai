@@ -117,7 +117,7 @@ export const ReplyArea = memo(function ReplyArea({
     }
     const next = el.scrollHeight > el.clientHeight + 2
     setStepsOverflow((prev) => (prev === next ? prev : next))
-  })
+  }, [expanded, open, streaming, view.steps, message.thinking])
   // 用户在这个五行窗口里滚动时暂停贴底，避免刚翻上去又被拉回。
   useEffect(() => {
     const el = stepsRef.current

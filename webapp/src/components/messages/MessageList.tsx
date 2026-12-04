@@ -727,6 +727,9 @@ export const MessageList = ({
     () => authorRuntimeMessages(messages),
     [messages]
   )
+  const cardChatMetadata =
+    (session.st?.author as { chat_metadata?: Record<string, unknown> } | undefined)
+      ?.chat_metadata ?? null
   const cardChat = useMemo(
     () => ({
       chatId: session.id,
@@ -741,9 +744,7 @@ export const MessageList = ({
         statData: item.statData as Record<string, unknown> | null | undefined,
         extra: item.extra,
       })),
-      metadata:
-        (session.st?.author as { chat_metadata?: Record<string, unknown> } | undefined)
-          ?.chat_metadata ?? null,
+      metadata: cardChatMetadata,
     }),
     [
       session.id,
@@ -751,6 +752,7 @@ export const MessageList = ({
       session.characterName,
       session.characterAvatar,
       authorMessages,
+      cardChatMetadata,
     ]
   )
   const uploadRetryId = getUploadRetryId(messages, streaming)

@@ -68,6 +68,7 @@ export const CharacterEditor = ({
   const avatarInput = useRef<HTMLInputElement>(null)
 
   const editing = Boolean(initial?.id)
+  const initialId = initial?.id
 
   useEffect(() => {
     let cancelled = false
@@ -81,33 +82,41 @@ export const CharacterEditor = ({
       .catch(() => {
         // 语音清单不可用时不影响角色编辑
       })
-    // 新建角色卡：把内置的对白格式 / 工具要求默认文本预填进卡片，
-    // 让用户直接看到并可按角色改写（留空仍会回退到全局默认）
-    if (!initial?.id && !readOnly) {
-      void getPublicConfig()
-        .then((cfg) => {
-          const rp = (cfg.roleplay ?? {}) as {
-            format_enabled?: boolean
-            format_instruction?: string
-            tool_instruction?: string
-          }
-          if (cancelled || !rp.format_enabled) {
-            return
-          }
-          setDraft((prev) => ({
-            ...prev,
-            prompt_format: prev.prompt_format || rp.format_instruction || '',
-            prompt_tools: prev.prompt_tools || rp.tool_instruction || '',
-          }))
-        })
-        .catch(() => {
-          // 配置不可用时保持空字段（服务端仍会注入全局默认）
-        })
-    }
     return () => {
       cancelled = true
     }
   }, [])
+
+  useEffect(() => {
+    // 新建角色卡：把内置的对白格式 / 工具要求默认文本预填进卡片，
+    // 让用户直接看到并可按角色改写（留空仍会回退到全局默认）
+    if (initialId || readOnly) {
+      return
+    }
+    let cancelled = false
+    void getPublicConfig()
+      .then((cfg) => {
+        const rp = (cfg.roleplay ?? {}) as {
+          format_enabled?: boolean
+          format_instruction?: string
+          tool_instruction?: string
+        }
+        if (cancelled || !rp.format_enabled) {
+          return
+        }
+        setDraft((prev) => ({
+          ...prev,
+          prompt_format: prev.prompt_format || rp.format_instruction || '',
+          prompt_tools: prev.prompt_tools || rp.tool_instruction || '',
+        }))
+      })
+      .catch(() => {
+        // 配置不可用时保持空字段（服务端仍会注入全局默认）
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [initialId, readOnly])
 
   const patch = (value: Draft) => setDraft((prev) => ({ ...prev, ...value }))
   const entries = draft.table ?? []

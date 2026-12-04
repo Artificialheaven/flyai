@@ -6,12 +6,15 @@ embedding 不可用或失败时自动退化为 BM25 单路。
 
 from __future__ import annotations
 
+import asyncio
 import math
 from dataclasses import dataclass, field
 from typing import Any, List, Optional, Tuple
 
 from ..providers.embedding import dot, normalize
 from .bm25 import BM25, tokenize
+
+_BM25_THREAD_THRESHOLD = 32
 
 RRF_K = 60
 RECENCY_HALF_LIFE = 50.0      # 按消息位置计的半衰期
@@ -57,6 +60,12 @@ def _normalize(parts: List[float]) -> List[float]:
     return [p / m for p in parts]
 
 
+def _bm25_scores(texts: List[str], query: str) -> List[float]:
+    q_tokens = tokenize(query)
+    bm25 = BM25([tokenize(t) for t in texts])
+    return bm25.scores(q_tokens)
+
+
 async def hybrid_rank(
     candidates: List[Candidate],
     query: str,
@@ -70,11 +79,14 @@ async def hybrid_rank(
     n = len(candidates)
     if n == 0:
         return []
-    q_tokens = tokenize(query)
 
-    # ---- BM25 路（始终可用）----
-    bm25 = BM25([tokenize(c.text) for c in candidates])
-    bm25_parts = _normalize(_road_components(_ranks(bm25.scores(q_tokens))))
+    # ---- BM25 路（始终可用；大数据量下沉到工作线程避免阻塞事件循环）----
+    texts = [c.text for c in candidates]
+    if n >= _BM25_THREAD_THRESHOLD:
+        raw_bm25 = await asyncio.to_thread(_bm25_scores, texts, query)
+    else:
+        raw_bm25 = _bm25_scores(texts, query)
+    bm25_parts = _normalize(_road_components(_ranks(raw_bm25)))
 
     # ---- 向量路（可选，失败即退化）----
     vec_parts: List[float] = [0.0] * n

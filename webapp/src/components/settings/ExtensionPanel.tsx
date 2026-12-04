@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { Button } from '../base/Button.js'
+import { askConfirm } from '../base/confirmState.js'
 import { showToast } from '../base/toastState.js'
 import { useTranslate } from '../../i18n/index.js'
 import type { ExtensionDetail, ExtensionPanel as ExtensionPanelInfo } from '../../services/extensions/types.js'
@@ -122,7 +123,7 @@ export const ExtensionPanel = () => {
         onChange={(event) => {
           const file = event.target.files?.[0]
           event.target.value = ''
-          if (file) void upload(file)
+          if (file) {void upload(file)}
         }}
       />
       <input
@@ -133,7 +134,7 @@ export const ExtensionPanel = () => {
         onChange={(event) => {
           const file = event.target.files?.[0]
           event.target.value = ''
-          if (file && updateTarget) void upload(file, updateTarget)
+          if (file && updateTarget) {void upload(file, updateTarget)}
         }}
       />
 
@@ -205,7 +206,10 @@ export const ExtensionPanel = () => {
                         variant="outlined"
                         size="s"
                         onClick={async () => {
-                          if (!window.confirm(t('extensionsDeleteConfirm', { name: item.display_name }))) {
+                          const ok = await askConfirm(
+                            t('extensionsDeleteConfirm', { name: item.display_name })
+                          )
+                          if (!ok) {
                             return
                           }
                           try {

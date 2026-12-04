@@ -14,13 +14,13 @@ export const PromptDialog = ({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
+      if (event.key === 'Escape') {onClose()}
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
-  if (!data) return null
+  if (!data) {return null}
   return (
     <div
       role="dialog"

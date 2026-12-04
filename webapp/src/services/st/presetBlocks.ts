@@ -82,7 +82,7 @@ const HEADING_RE = /^[-=_*~#]{2,}\s*(.+?)\s*[-=_*~#]{2,}$/u
 /** 猫神菜单标记：<<<|catgodml|menu:分组:显示名>>> / radio 版为单选组 */
 const CATGOD_MARKER_RE =
   /<<<\|\s*catgodml\s*\|\s*(menu|radio)\s*[:：]\s*([^:：>|]+?)\s*[:：]\s*([^>|]+?)\s*>>>/u
-const BRACKET_RE = /^[（(【\[]\s*([^）)】\]]{1,10})\s*[）)】\]]/u
+const BRACKET_RE = /^[（(【[]\s*([^）)】\]]{1,10})\s*[）)】\]]/u
 const EMOJI_RE = /^(\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*)/u
 const SINGLE_SPLIT_RE = /^(.+?)\s*[|｜丨]\s*(.+)$/u
 const SELECT_TAG_RE = /[（(]\s*(?:选一|单选)\s*[）)]/gu

@@ -15,7 +15,16 @@ const runSnapshot = (sandbox: Record<string, unknown>) => {
   return context
 }
 
-const baseHost = (): Record<string, any> => ({
+type SandboxHost = Record<string, unknown> & {
+  SillyTavern: {
+    getContext: () => Record<string, unknown> & {
+      saveMetadata?: () => string
+    }
+  }
+  TavernHelper: Record<string, unknown>
+}
+
+const baseHost = (): SandboxHost => ({
   SillyTavern: {
     getContext: () => ({
       chatId: 'c1',
@@ -42,7 +51,16 @@ describe('ST 原生快照', () => {
   it('把 shim 状态整理成 ST 形状并标记原生宿主可用', () => {
     const sandbox = baseHost()
     runSnapshot(sandbox)
-    const native = sandbox.__FLYAI_ST_NATIVE__ as Record<string, any>
+    const native = sandbox.__FLYAI_ST_NATIVE__ as {
+      chatId: string
+      characterName: string
+      userName: string
+      mainApi: string
+      worldInfo: { names: string[]; charWorldName: string }
+      extensions: { names: string[] }
+      tags: { tagMap: Record<string, string[]> }
+      oaiSettings: { custom_model: string; custom_include_body: string }
+    }
     expect(sandbox.__FLYAI_NATIVE_HOST__).toBe(true)
     expect(native.chatId).toBe('c1')
     expect(native.characterName).toBe('十香')
@@ -60,15 +78,15 @@ describe('ST 原生快照', () => {
   it('补齐 getContext 的 main_api/tagMap，不影响原有写入 API', () => {
     const sandbox = baseHost()
     const marker = () => 'ok'
-    ;(sandbox.SillyTavern as Record<string, any>).getContext = (() => {
+    sandbox.SillyTavern.getContext = (() => {
       const original = baseHost().SillyTavern.getContext
       return () => ({ ...original(), saveMetadata: marker })
     })()
     runSnapshot(sandbox)
-    const context = (sandbox.SillyTavern as Record<string, any>).getContext()
+    const context = sandbox.SillyTavern.getContext()
     expect(context.mainApi).toBe('openai')
     expect(context.tagMap).toEqual({ 'tohka.png': ['精灵'] })
-    expect(context.saveMetadata()).toBe('ok')
+    expect(context.saveMetadata?.()).toBe('ok')
   })
 })
 
@@ -105,7 +123,7 @@ describe('ST 原生模块 import map', () => {
 
   it('所有原生模块（除 lib 依赖链）都能作为 ES module 求值', async () => {
     for (const path of ST_NATIVE_MODULE_PATHS) {
-      if (path === 'lib.js') continue
+      if (path === 'lib.js') {continue}
       const mod = (await import(buildNativeModuleUrl(path))) as Record<string, unknown>
       expect(mod && typeof mod).toBe('object')
     }

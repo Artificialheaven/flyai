@@ -249,7 +249,7 @@ const PanelBody = ({
     let cancelled = false
     void request<{ variables: Record<string, unknown> }>('/api/st/global-vars')
       .then((data) => {
-        if (!cancelled) setGlobalVariables(data.variables || {})
+        if (!cancelled) {setGlobalVariables(data.variables || {})}
       })
       .catch(() => undefined)
     return () => {
@@ -341,7 +341,7 @@ export const StatusPanelContent = ({
   runScripts?: boolean
 }) => {
   const st = session.st
-  const options = useMemo(() => panelOptions(session), [session.st])
+  const options = useMemo(() => panelOptions(session), [session])
   const cardCharacter = useMemo<CardAppCharacter | undefined>(() => {
     const name = session.characterName
     const avatar = session.characterAvatar

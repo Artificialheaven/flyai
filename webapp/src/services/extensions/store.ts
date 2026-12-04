@@ -47,7 +47,7 @@ export const useExtensions = create<ExtensionStore>((set, get) => ({
     const items = [...get().items]
     const index = items.findIndex((item) => item.name === name)
     const target = index + delta
-    if (index < 0 || target < 0 || target >= items.length) return
+    if (index < 0 || target < 0 || target >= items.length) {return}
     const [moved] = items.splice(index, 1)
     items.splice(target, 0, moved)
     const order = items.map((item) => item.name)

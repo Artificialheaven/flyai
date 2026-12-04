@@ -191,9 +191,16 @@ class LoreQuerier:
                 group_names=group_names,
             )
 
-        picked = _trigger.keyword_hits(
-            tables, text, _render_key, scan_texts=scan_texts
-        )
+        total_entries = sum(len(t or []) for _k, t in tables)
+        if total_entries >= 40:
+            picked = await asyncio.to_thread(
+                _trigger.keyword_hits,
+                tables, text, _render_key, scan_texts=scan_texts,
+            )
+        else:
+            picked = _trigger.keyword_hits(
+                tables, text, _render_key, scan_texts=scan_texts
+            )
         if embedder is not None and len(picked) < _trigger.MAX_TRIGGER_ENTRIES:
             picked.extend(
                 await self._semantic_triggers(tables, text, embedder, picked)

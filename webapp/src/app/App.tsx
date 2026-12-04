@@ -35,6 +35,7 @@ import { LoreDialog } from '../components/lore/LoreDialog.js'
 import { MediaLibrary } from '../components/media/MediaLibrary.js'
 import { NewRoomDialog } from '../components/room/NewRoomDialog.js'
 import { Toast } from '../components/base/Toast.js'
+import { ConfirmDialog } from '../components/base/ConfirmDialog.js'
 import { showToast } from '../components/base/toastState.js'
 import { onUploadNotice } from '../services/attachments.js'
 import { Button } from '../components/base/Button.js'
@@ -249,6 +250,7 @@ export const App = () => {
       <NewRoomDialog />
       <UpdateDialog />
       {updateDialogOpen ? null : <AnnouncementDialog />}
+      <ConfirmDialog />
       <Toast />
     </>
   )

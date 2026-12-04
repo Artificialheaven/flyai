@@ -56,7 +56,7 @@ export const splitFencedSegments = (text: string): Array<{ text: string; literal
   let literal = false
   let fence = ''
   const flush = () => {
-    if (!buffer.length) return
+    if (!buffer.length) {return}
     segments.push({ text: buffer.join('\n'), literal })
     buffer = []
   }

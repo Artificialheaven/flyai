@@ -153,8 +153,12 @@ export const scanEjs = (template: string): Segment[] => {
     }
   }
   // 还原转义区文本
+  const restorePattern = new RegExp(
+    `${String.fromCharCode(0)}EJS_ESCAPE_(\\d+)${String.fromCharCode(0)}`,
+    'g'
+  )
   const restore = (value: string): string =>
-    value.replace(/\u0000EJS_ESCAPE_(\d+)\u0000/g, (_m, index: string) => {
+    value.replace(restorePattern, (_m, index: string) => {
       return escapedParts[Number(index)] ?? ''
     })
   return segments.map((segment) =>
@@ -199,7 +203,7 @@ export const createEjsRuntime = (): EjsRuntime => {
       const ch = text[i]
       const next = text[i + 1]
       if (lineComment) {
-        if (ch === '\n') lineComment = false
+        if (ch === '\n') {lineComment = false}
         continue
       }
       if (blockComment) {
@@ -214,7 +218,7 @@ export const createEjsRuntime = (): EjsRuntime => {
           i += 1
           continue
         }
-        if (ch === quote) quote = ''
+        if (ch === quote) {quote = ''}
         continue
       }
       if (ch === '/' && next === '/') {
@@ -231,14 +235,14 @@ export const createEjsRuntime = (): EjsRuntime => {
         quote = ch
         continue
       }
-      if (ch === '%' && next === '>') return i
+      if (ch === '%' && next === '>') {return i}
     }
     return -1
   }
 
   const scan = (template: string): Array<Record<string, string>> => {
-    if (typeof template !== 'string') return []
-    if (template.length > MAX_TEMPLATE) throw new Error('模板超过 2MB 上限')
+    if (typeof template !== 'string') {return []}
+    if (template.length > MAX_TEMPLATE) {throw new Error('模板超过 2MB 上限')}
     const escaped: string[] = []
     const prepared = template.replace(/<#escape-ejs>([\s\S]*?)<\/#escape-ejs>/g, (
       _m: string,
@@ -255,7 +259,7 @@ export const createEjsRuntime = (): EjsRuntime => {
         segments.push({ kind: 'text', value: prepared.slice(pos) })
         break
       }
-      if (start > pos) segments.push({ kind: 'text', value: prepared.slice(pos, start) })
+      if (start > pos) {segments.push({ kind: 'text', value: prepared.slice(pos, start) })}
       let cursor = start + 2
       const mark = prepared[cursor]
       let kind = 'code'
@@ -264,7 +268,7 @@ export const createEjsRuntime = (): EjsRuntime => {
         cursor += 1
       }
       const close = findClose(prepared, cursor)
-      if (close < 0) throw new Error('未闭合的模板标记')
+      if (close < 0) {throw new Error('未闭合的模板标记')}
       let closeAt = close
       let trimAfter = ''
       if (prepared[closeAt - 1] === '-' || prepared[closeAt - 1] === '_') {
@@ -274,19 +278,23 @@ export const createEjsRuntime = (): EjsRuntime => {
       const code = prepared.slice(cursor, closeAt)
       if (mark === '_') {
         const prev = segments[segments.length - 1]
-        if (prev && prev.kind === 'text') prev.value = prev.value.replace(/\s+$/u, '')
+        if (prev && prev.kind === 'text') {prev.value = prev.value.replace(/\s+$/u, '')}
       }
-      if (mark !== '#') segments.push({ kind, value: code })
+      if (mark !== '#') {segments.push({ kind, value: code })}
       pos = close + 2
       if (trimAfter === '_') {
-        while (pos < prepared.length && /\s/u.test(prepared[pos])) pos += 1
+        while (pos < prepared.length && /\s/u.test(prepared[pos])) {pos += 1}
       } else if (trimAfter === '-') {
-        if (prepared[pos] === '\r' && prepared[pos + 1] === '\n') pos += 2
-        else if (prepared[pos] === '\n') pos += 1
+        if (prepared[pos] === '\r' && prepared[pos + 1] === '\n') {pos += 2}
+        else if (prepared[pos] === '\n') {pos += 1}
       }
     }
+    const restorePattern = new RegExp(
+      `${String.fromCharCode(0)}EJS_ESCAPE_(\\d+)${String.fromCharCode(0)}`,
+      'g'
+    )
     const restore = (value: string): string =>
-      value.replace(/\u0000EJS_ESCAPE_(\d+)\u0000/g, (_m: string, index: string) =>
+      value.replace(restorePattern, (_m: string, index: string) =>
         escaped[Number(index)] ?? ''
       )
     return segments.map((segment) =>
@@ -294,11 +302,11 @@ export const createEjsRuntime = (): EjsRuntime => {
     )
   }
 
-  const compile = (template: string): Function => {
+  const compile = (template: string): ((ctx: Record<string, unknown>) => Promise<string>) => {
     const lines: string[] = ['var __out = "";']
     for (const segment of scan(template)) {
       if (segment.kind === 'text') {
-        if (segment.value) lines.push(`__out += ${JSON.stringify(segment.value)};`)
+        if (segment.value) {lines.push(`__out += ${JSON.stringify(segment.value)};`)}
       } else if (segment.kind === 'code') {
         lines.push(segment.value)
       } else if (segment.kind === 'escaped') {
@@ -308,22 +316,24 @@ export const createEjsRuntime = (): EjsRuntime => {
       }
     }
     lines.push('return __out;')
-    return new AsyncFunction('ctx', `with (ctx) {\n${lines.join('\n')}\n}`)
+    return new AsyncFunction('ctx', `with (ctx) {\n${lines.join('\n')}\n}`) as (
+      ctx: Record<string, unknown>
+    ) => Promise<string>
   }
 
-  const cache = new Map<string, Function>()
+  const cache = new Map<string, (ctx: Record<string, unknown>) => Promise<string>>()
   const render: EjsRender = async (template, context) => {
     let fn = cache.get(template)
     if (!fn) {
       fn = compile(template)
-      if (cache.size >= 256) cache.clear()
+      if (cache.size >= 256) {cache.clear()}
       cache.set(template, fn)
     }
     const base = context || {}
     const ctx = Object.create(base)
-    if (!('__escape' in base)) ctx.__escape = escapeHtml
+    if (!('__escape' in base)) {ctx.__escape = escapeHtml}
     const out = String((await fn(ctx)) ?? '')
-    if (out.length > MAX_OUTPUT) throw new Error('模板输出超过 256KB')
+    if (out.length > MAX_OUTPUT) {throw new Error('模板输出超过 256KB')}
     return out
   }
 

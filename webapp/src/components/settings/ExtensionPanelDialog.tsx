@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Modal } from '../base/Modal.js'
 import { Button } from '../base/Button.js'
+import { askConfirm } from '../base/confirmState.js'
 import { showToast } from '../base/toastState.js'
 import { useTranslate } from '../../i18n/index.js'
 import * as client from '../../services/extensions/client.js'
@@ -42,7 +43,7 @@ export const ExtensionPanelDialog = ({
         }
         const url = `${panel.url}`
         const response = await fetch(url)
-        if (!response.ok) throw new Error(`面板加载失败（HTTP ${response.status}）`)
+        if (!response.ok) {throw new Error(`面板加载失败（HTTP ${response.status}）`)}
         const html = await response.text()
         const capabilities = (detail.manifest.flyai?.capabilities || []) as ExtensionHostState['capabilities']
         const state: ExtensionHostState = {
@@ -98,9 +99,9 @@ export const ExtensionPanelDialog = ({
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
-      if (event.source !== frame.current?.contentWindow) return
+      if (event.source !== frame.current?.contentWindow) {return}
       const data = event.data as Record<string, unknown> | null
-      if (!data || data.ns !== EXT_NS || data.v !== 1) return
+      if (!data || data.ns !== EXT_NS || data.v !== 1) {return}
       const id = String(data.id || '')
       const reply = (result?: unknown, error?: { message: string }) => {
         frame.current?.contentWindow?.postMessage(
@@ -117,7 +118,7 @@ export const ExtensionPanelDialog = ({
         )
         return
       }
-      if (data.type !== 'rpc') return
+      if (data.type !== 'rpc') {return}
       if (method === 'settings.get') {
         reply({ settings: settingsRef.current })
       } else if (method === 'settings.save') {
@@ -135,7 +136,9 @@ export const ExtensionPanelDialog = ({
         showToast(String(params.message || ''))
         reply({ ok: true })
       } else if (method === 'ui.popup') {
-        reply({ result: window.confirm(String(params.message || '')) ? 1 : 0 })
+        void askConfirm(String(params.message || '')).then((ok) => {
+          reply({ result: ok ? 1 : 0 })
+        })
       } else if (method === 'log') {
         reply({ ok: true })
       } else {

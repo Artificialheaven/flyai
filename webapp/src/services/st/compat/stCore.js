@@ -12,13 +12,13 @@
 
   function toIndex(value, length) {
     var n = Number(value);
-    if (!isFinite(n)) return null;
-    if (n < 0) n = length + n;
+    if (!isFinite(n)) {return null;}
+    if (n < 0) {n = length + n;}
     return n;
   }
 
   ST.resolveRange = function (range, length) {
-    if (!length) return [];
+    if (!length) {return [];}
     var text = range == null ? String(length - 1) : String(range).trim();
     text = text.replace(/\{\{\s*lastMessageId\s*\}\}/gi, String(length - 1));
     var m = text.match(/^(-?\d+)\s*-\s*(-?\d+)$/);
@@ -31,7 +31,7 @@
       start = toIndex(text, length);
       end = start;
     }
-    if (start == null || end == null) return [];
+    if (start == null || end == null) {return [];}
     if (start > end) {
       var swap = start;
       start = end;
@@ -39,35 +39,35 @@
     }
     start = Math.max(0, start);
     end = Math.min(length - 1, end);
-    if (start > end) return [];
+    if (start > end) {return [];}
     var out = [];
-    for (var i = start; i <= end; i += 1) out.push(i);
+    for (var i = start; i <= end; i += 1) {out.push(i);}
     return out;
   };
 
-  ST.roleOf = function (raw, charName) {
-    if (!raw || typeof raw !== 'object') return 'assistant';
-    if (raw.role === 'user' || raw.role === 'assistant' || raw.role === 'system') return raw.role;
-    if (raw.is_user === true) return 'user';
-    if (raw.is_system === true) return 'system';
+  ST.roleOf = function (raw) {
+    if (!raw || typeof raw !== 'object') {return 'assistant';}
+    if (raw.role === 'user' || raw.role === 'assistant' || raw.role === 'system') {return raw.role;}
+    if (raw.is_user === true) {return 'user';}
+    if (raw.is_system === true) {return 'system';}
     return 'assistant';
   };
 
   ST.messageText = function (raw) {
-    if (!raw || typeof raw !== 'object') return '';
-    if (raw.text != null) return String(raw.text);
-    if (raw.mes != null) return String(raw.mes);
-    if (raw.message != null) return String(raw.message);
+    if (!raw || typeof raw !== 'object') {return '';}
+    if (raw.text != null) {return String(raw.text);}
+    if (raw.mes != null) {return String(raw.mes);}
+    if (raw.message != null) {return String(raw.message);}
     return '';
   };
 
   ST.messageData = function (raw) {
-    if (!raw || typeof raw !== 'object') return {};
-    if (raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data)) return raw.data;
+    if (!raw || typeof raw !== 'object') {return {};}
+    if (raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data)) {return raw.data;}
     // 卡内镜像把楼层变量放在 variables（{stat_data} 信封），与 authors 侧的
     // statData 是同一份数据；两种字段名都要认，否则 getChatMessages().data 恒为 {}。
-    if (raw.variables && typeof raw.variables === 'object' && !Array.isArray(raw.variables)) return raw.variables;
-    if (raw.statData && typeof raw.statData === 'object') return { stat_data: raw.statData };
+    if (raw.variables && typeof raw.variables === 'object' && !Array.isArray(raw.variables)) {return raw.variables;}
+    if (raw.statData && typeof raw.statData === 'object') {return { stat_data: raw.statData };}
     return {};
   };
 
@@ -91,7 +91,7 @@
         ? raw.swipes.slice()
         : [text];
       var swipeId = raw && typeof raw.swipe_id === 'number' ? raw.swipe_id : 0;
-      if (swipeId < 0 || swipeId >= swipes.length) swipeId = 0;
+      if (swipeId < 0 || swipeId >= swipes.length) {swipeId = 0;}
       var swipesData = raw && Array.isArray(raw.swipes_data)
         ? raw.swipes_data.slice()
         : swipes.map(function (_, i) {
@@ -119,7 +119,7 @@
       var many = [];
       for (var a = 0; a < range.length; a += 1) {
         var part = ST.getChatMessages(list, range[a], options, opts);
-        for (var b = 0; b < part.length; b += 1) many.push(part[b]);
+        for (var b = 0; b < part.length; b += 1) {many.push(part[b]);}
       }
       return many;
     }
@@ -129,22 +129,22 @@
       var wantRole = /last_user/i.test(rangeText) ? 'user'
         : /last_char/i.test(rangeText) ? 'assistant' : '';
       for (var r = list.length - 1; r >= 0; r -= 1) {
-        if (wantRole && ST.roleOf(list[r], opts && opts.charName) !== wantRole) continue;
+        if (wantRole && ST.roleOf(list[r], opts && opts.charName) !== wantRole) {continue;}
         range = r;
         break;
       }
-      if (typeof range !== 'number') return [];
+      if (typeof range !== 'number') {return [];}
     }
     var indexes = ST.resolveRange(range, list.length);
     var out = [];
     for (var i = 0; i < indexes.length; i += 1) {
       var index = indexes[i];
       var raw = list[index];
-      if (!raw) continue;
+      if (!raw) {continue;}
       var item = ST.chatMessage(raw, index, opts, includeSwipes);
-      if (role !== 'all' && item.role !== role) continue;
-      if (hideState === 'hidden' && !item.is_hidden) continue;
-      if (hideState === 'unhidden' && item.is_hidden) continue;
+      if (role !== 'all' && item.role !== role) {continue;}
+      if (hideState === 'hidden' && !item.is_hidden) {continue;}
+      if (hideState === 'unhidden' && item.is_hidden) {continue;}
       out.push(item);
     }
     return out;
@@ -155,7 +155,7 @@
   var UNSAFE_KEYS = { __proto__: true, constructor: true, prototype: true };
 
   function pathParts(path) {
-    if (Array.isArray(path)) return path.map(String).filter(Boolean);
+    if (Array.isArray(path)) {return path.map(String).filter(Boolean);}
     return String(path == null ? '' : path).split('.').filter(Boolean);
   }
 
@@ -163,8 +163,8 @@
     var parts = pathParts(path);
     var cur = value;
     for (var i = 0; i < parts.length; i += 1) {
-      if (UNSAFE_KEYS[parts[i]]) return undefined;
-      if (cur == null || typeof cur !== 'object') return undefined;
+      if (UNSAFE_KEYS[parts[i]]) {return undefined;}
+      if (cur == null || typeof cur !== 'object') {return undefined;}
       cur = cur[parts[i]];
     }
     return cur;
@@ -172,44 +172,45 @@
 
   ST.setPath = function (value, path, next) {
     var parts = pathParts(path);
-    if (!parts.length || UNSAFE_KEYS[parts[0]]) return value;
+    if (!parts.length || UNSAFE_KEYS[parts[0]]) {return value;}
     var cur = value && typeof value === 'object' ? value : {};
     for (var i = 0; i < parts.length - 1; i += 1) {
       var key = parts[i];
-      if (UNSAFE_KEYS[key]) return value;
-      if (!cur[key] || typeof cur[key] !== 'object' || Array.isArray(cur[key])) cur[key] = {};
+      if (UNSAFE_KEYS[key]) {return value;}
+      if (!cur[key] || typeof cur[key] !== 'object' || Array.isArray(cur[key])) {cur[key] = {};}
       cur = cur[key];
     }
     var last = parts[parts.length - 1];
-    if (!UNSAFE_KEYS[last]) cur[last] = next;
+    if (!UNSAFE_KEYS[last]) {cur[last] = next;}
     return value;
   };
 
   ST.deletePath = function (value, path) {
     var parts = pathParts(path);
-    if (!parts.length || UNSAFE_KEYS[parts[0]]) return false;
+    if (!parts.length || UNSAFE_KEYS[parts[0]]) {return false;}
     var cur = value;
     for (var i = 0; i < parts.length - 1; i += 1) {
-      if (UNSAFE_KEYS[parts[i]]) return false;
-      if (cur == null || typeof cur !== 'object') return false;
+      if (UNSAFE_KEYS[parts[i]]) {return false;}
+      if (cur == null || typeof cur !== 'object') {return false;}
       cur = cur[parts[i]];
     }
-    if (cur == null || typeof cur !== 'object') return false;
+    if (cur == null || typeof cur !== 'object') {return false;}
     var last = parts[parts.length - 1];
-    if (UNSAFE_KEYS[last] || !Object.prototype.hasOwnProperty.call(cur, last)) return false;
+    if (UNSAFE_KEYS[last] || !Object.prototype.hasOwnProperty.call(cur, last)) {return false;}
+    // oxlint-disable-next-line typescript/no-dynamic-delete
     delete cur[last];
     return true;
   };
 
   function clone(value) {
-    if (value == null || typeof value !== 'object') return value;
+    if (value == null || typeof value !== 'object') {return value;}
     try { return JSON.parse(JSON.stringify(value)); } catch (e) { return value; }
   }
 
   function mergeInto(target, source, sourceWins) {
-    if (!source || typeof source !== 'object') return target;
+    if (!source || typeof source !== 'object') {return target;}
     for (var key in source) {
-      if (!Object.prototype.hasOwnProperty.call(source, key) || UNSAFE_KEYS[key]) continue;
+      if (!Object.prototype.hasOwnProperty.call(source, key) || UNSAFE_KEYS[key]) {continue;}
       var incoming = source[key];
       var existing = target[key];
       if (Array.isArray(incoming)) {
@@ -244,23 +245,23 @@
   // ---- 世界书 ----
 
   function keysOf(entry) {
-    if (entry && entry.strategy && Array.isArray(entry.strategy.keys)) return entry.strategy.keys;
-    if (entry && Array.isArray(entry.key)) return entry.key;
-    if (entry && typeof entry.key === 'string' && entry.key) return [entry.key];
-    if (entry && Array.isArray(entry.keys)) return entry.keys;
+    if (entry && entry.strategy && Array.isArray(entry.strategy.keys)) {return entry.strategy.keys;}
+    if (entry && Array.isArray(entry.key)) {return entry.key;}
+    if (entry && typeof entry.key === 'string' && entry.key) {return [entry.key];}
+    if (entry && Array.isArray(entry.keys)) {return entry.keys;}
     return [];
   }
 
   ST.worldbookEntryList = function (book) {
     var source = book;
-    if (Array.isArray(book)) source = { entries: book };
+    if (Array.isArray(book)) {source = { entries: book };}
     var entries = source && source.entries;
     var list = [];
     if (Array.isArray(entries)) {
       list = entries.slice();
     } else if (entries && typeof entries === 'object') {
       for (var uid in entries) {
-        if (!Object.prototype.hasOwnProperty.call(entries, uid)) continue;
+        if (!Object.prototype.hasOwnProperty.call(entries, uid)) {continue;}
         list.push(entries[uid] || {});
       }
     }
@@ -271,7 +272,7 @@
       var name = entry.name || entry.title || entry.comment || keys[0] ||
         String(entry.uid == null ? i + 1 : entry.uid);
       var enabled = entry.enabled;
-      if (typeof enabled !== 'boolean') enabled = entry.disable !== true;
+      if (typeof enabled !== 'boolean') {enabled = entry.disable !== true;}
       var constant = entry.constant;
       if (typeof constant !== 'boolean') {
         constant = entry.pinned === true || !!(entry.strategy && entry.strategy.type === 'constant');
@@ -359,15 +360,15 @@
     for (var i = 0; i < source.length; i += 1) {
       var entry = clone(source[i] || {});
       var uid = Number(entry.uid);
-      if (!isFinite(uid) || uid < 0) uid = i + 1;
-      while (entries[uid]) uid += 1;
+      if (!isFinite(uid) || uid < 0) {uid = i + 1;}
+      while (entries[uid]) {uid += 1;}
       var keys = keysOf(entry);
       var strategy = entry.strategy || {};
       var position = entry.position && typeof entry.position === 'object' ? entry.position : {};
       var constant = entry.constant;
-      if (typeof constant !== 'boolean') constant = strategy.type === 'constant';
+      if (typeof constant !== 'boolean') {constant = strategy.type === 'constant';}
       var enabled = entry.enabled;
-      if (typeof enabled !== 'boolean') enabled = entry.disable !== true;
+      if (typeof enabled !== 'boolean') {enabled = entry.disable !== true;}
       entries[uid] = {
         uid: uid,
         comment: String(entry.name || entry.title || entry.comment || keys[0] || uid),
@@ -513,7 +514,7 @@
   // transaction/get/put/delete/clear 常用子集），数据只在当前 iframe 生命周期内
   // 有效；扩展刷新后会重新从聊天文件（chat_metadata.variables）回读权威状态。
   ST.installIndexedDbShim = function (win, options) {
-    if (!win || !win.indexedDB) return false;
+    if (!win || !win.indexedDB) {return false;}
     var persist = options && typeof options === 'object' ? options : null;
     var databases = {};
     var loaded = false;
@@ -523,57 +524,57 @@
     // 刷新即丢，所以允许宿主提供 load/save：把库内容落到 chat_metadata。
     // 首次 open 时才读，避免 shim 初始化早于会话状态初始化。
     function ensureLoaded() {
-      if (loaded) return;
+      if (loaded) {return;}
       loaded = true;
-      if (!persist || typeof persist.load !== 'function') return;
+      if (!persist || typeof persist.load !== 'function') {return;}
       try {
         var data = persist.load();
         if (data && typeof data === 'object') {
           var parsed = JSON.parse(JSON.stringify(data));
           for (var dbName in parsed) {
-            if (!Object.prototype.hasOwnProperty.call(parsed, dbName)) continue;
+            if (!Object.prototype.hasOwnProperty.call(parsed, dbName)) {continue;}
             var raw = parsed[dbName] && typeof parsed[dbName] === 'object' ? parsed[dbName] : {};
             var db = makeDatabase(String(dbName));
             db.version = Number(raw.version) || 0;
             var stores = raw.stores && typeof raw.stores === 'object' ? raw.stores : {};
             for (var storeName in stores) {
-              if (!Object.prototype.hasOwnProperty.call(stores, storeName)) continue;
+              if (!Object.prototype.hasOwnProperty.call(stores, storeName)) {continue;}
               db.stores[String(storeName)] =
                 stores[storeName] && typeof stores[storeName] === 'object' ? stores[storeName] : {};
             }
             databases[String(dbName)] = db;
           }
         }
-      } catch (e) {}
+      } catch (e) { /* ignore */ }
     }
     function scheduleSave() {
-      if (!persist || typeof persist.save !== 'function') return;
-      if (saveTimer) return;
+      if (!persist || typeof persist.save !== 'function') {return;}
+      if (saveTimer) {return;}
       var flush = function () {
         saveTimer = null;
         try {
           var text = JSON.stringify(databases, function (key, value) {
             if (value && typeof value === 'object') {
-              if (typeof win.Blob === 'function' && value instanceof win.Blob) return undefined;
+              if (typeof win.Blob === 'function' && value instanceof win.Blob) {return undefined;}
               if (typeof win.ArrayBuffer === 'function' && value instanceof win.ArrayBuffer) {
                 return undefined;
               }
             }
             return value;
           });
-          if (text) persist.save(JSON.parse(text));
-        } catch (e) {}
+          if (text) {persist.save(JSON.parse(text));}
+        } catch (e) { /* ignore */ }
       };
-      if (typeof win.setTimeout === 'function') saveTimer = win.setTimeout(flush, 200);
-      else flush();
+      if (typeof win.setTimeout === 'function') {saveTimer = win.setTimeout(flush, 200);}
+      else {flush();}
     }
     function defer(fn) {
-      if (typeof win.setTimeout === 'function') win.setTimeout(fn, 0);
-      else fn();
+      if (typeof win.setTimeout === 'function') {win.setTimeout(fn, 0);}
+      else {fn();}
     }
     function abortError(message) {
       var err = new Error(message);
-      try { err.name = 'UnknownError'; } catch (e) {}
+      try { err.name = 'UnknownError'; } catch (e) { /* ignore */ }
       return err;
     }
     function newRequest() {
@@ -588,23 +589,23 @@
     function succeed(req, value) {
       req.result = value;
       req.readyState = 'done';
-      if (typeof req.onsuccess === 'function') req.onsuccess({ target: req });
+      if (typeof req.onsuccess === 'function') {req.onsuccess({ target: req });}
     }
     function fail(req, err) {
       req.error = err;
       req.readyState = 'done';
-      if (typeof req.onerror === 'function') req.onerror({ target: req });
+      if (typeof req.onerror === 'function') {req.onerror({ target: req });}
     }
     function cloneValue(value) {
-      if (value == null || typeof value !== 'object') return value;
-      if (typeof win.Blob === 'function' && value instanceof win.Blob) return value;
+      if (value == null || typeof value !== 'object') {return value;}
+      if (typeof win.Blob === 'function' && value instanceof win.Blob) {return value;}
       if (typeof win.ArrayBuffer === 'function' && value instanceof win.ArrayBuffer) {
         return value.slice(0);
       }
       try { return JSON.parse(JSON.stringify(value)); } catch (e) { return value; }
     }
     function storeMap(db, name) {
-      if (!db.stores[name]) db.stores[name] = {};
+      if (!db.stores[name]) {db.stores[name] = {};}
       return db.stores[name];
     }
     function makeStore(map, queue) {
@@ -646,6 +647,7 @@
         },
         delete: function (key) {
           return op(function (req) {
+            // oxlint-disable-next-line typescript/no-dynamic-delete
             delete map[String(key)];
             scheduleSave();
             succeed(req, undefined);
@@ -654,7 +656,10 @@
         clear: function () {
           return op(function (req) {
             for (var k in map) {
-              if (Object.prototype.hasOwnProperty.call(map, k)) delete map[k];
+              if (Object.prototype.hasOwnProperty.call(map, k)) {
+                // oxlint-disable-next-line typescript/no-dynamic-delete
+                delete map[k];
+              }
             }
             scheduleSave();
             succeed(req, undefined);
@@ -662,7 +667,7 @@
         }
       };
     }
-    function makeTransaction(db, storeName) {
+    function makeTransaction(db) {
       var tx = {
         mode: 'readonly',
         error: null,
@@ -674,30 +679,30 @@
       var running = false;
       var closed = false;
       function drain() {
-        if (running || closed) return;
+        if (running || closed) {return;}
         if (!tasks.length) {
           closed = true;
-          defer(function () { if (typeof tx.oncomplete === 'function') tx.oncomplete({ target: tx }); });
+          defer(function () { if (typeof tx.oncomplete === 'function') {tx.oncomplete({ target: tx });} });
           return;
         }
         running = true;
         var task = tasks.shift();
         defer(function () {
-          try { task(); } catch (e) {}
+          try { task(); } catch (e) { /* ignore */ }
           running = false;
           drain();
         });
       }
       function queue(task) {
-        if (closed) return;
+        if (closed) {return;}
         tasks.push(task);
         drain();
       }
       tx.abort = function () {
-        if (closed) return;
+        if (closed) {return;}
         closed = true;
         tx.error = abortError('Transaction aborted.');
-        if (typeof tx.onabort === 'function') tx.onabort({ target: tx });
+        if (typeof tx.onabort === 'function') {tx.onabort({ target: tx });}
       };
       tx.objectStore = function (name) {
         return makeStore(storeMap(db, String(name)), queue);
@@ -713,7 +718,7 @@
         item: function (index) {
           var keys = [];
           for (var k in db.stores) {
-            if (Object.prototype.hasOwnProperty.call(db.stores, k)) keys.push(k);
+            if (Object.prototype.hasOwnProperty.call(db.stores, k)) {keys.push(k);}
           }
           return keys[index] || null;
         }
@@ -722,8 +727,8 @@
         storeMap(db, String(storeName));
         return {};
       };
-      db.transaction = function (storeName) {
-        return makeTransaction(db, String(storeName));
+      db.transaction = function () {
+        return makeTransaction(db);
       };
       db.close = function () {};
       return db;
@@ -737,7 +742,7 @@
         defer(function () {
           var db = databases[dbName];
           var created = !db;
-          if (!db) db = databases[dbName] = makeDatabase(dbName);
+          if (!db) {db = databases[dbName] = makeDatabase(dbName);}
           var oldVersion = db.version;
           req.result = db;
           if (created || oldVersion < wanted) {
@@ -762,6 +767,7 @@
       deleteDatabase: function (name) {
         var req = newRequest();
         defer(function () {
+          // oxlint-disable-next-line typescript/no-dynamic-delete
           delete databases[String(name)];
           scheduleSave();
           succeed(req, undefined);
@@ -769,7 +775,7 @@
         return req;
       },
       cmp: function (a, b) {
-        if (a === b) return 0;
+        if (a === b) {return 0;}
         return a < b ? -1 : 1;
       }
     };

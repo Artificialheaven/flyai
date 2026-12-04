@@ -15,9 +15,11 @@
 
 from __future__ import annotations
 
+import math
 import re
+from collections import Counter
 from difflib import SequenceMatcher
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from ..tavern import render_card_text
 from .budget import fit_blocks
@@ -52,6 +54,16 @@ def entry_triggers(entry: LoreEntry, render=None) -> List[str]:
     return [title] if title else []
 
 
+def _multiset_overlap(t_counts: Dict[str, int], text: str) -> int:
+    """t 与 text 的字符多重集交集大小（任意 LCS / 等长匹配数目的数学上界）。"""
+    total = 0
+    for ch, need in t_counts.items():
+        if ch in text:
+            c = text.count(ch)
+            total += need if c >= need else c
+    return total
+
+
 def fuzzy_hit(term: str, text: str) -> bool:
     """term 是否命中 text：精确子串优先，否则短词容错滑窗。"""
     t = (term or "").strip().lower()
@@ -64,23 +76,38 @@ def fuzzy_hit(term: str, text: str) -> bool:
     if n < 3:
         # 二字词错一个字歧义过大，不做模糊
         return False
+    t_counts = Counter(t)
+    min_same = n - 1
+    min_lcs_short = math.ceil(0.75 * (2 * n - 1) / 2) if n >= 4 else min_same
+    min_lcs_long = math.ceil(0.75 * (2 * n + 1) / 2) if n >= 4 else min_same
+    seg_min_overlap = min(min_same, min_lcs_short)
+
     for seg in _SEG_RE.split(blob):
-        if len(seg) < n - 1:
+        seg_len = len(seg)
+        if seg_len < n - 1:
             continue
-        upper = len(seg) - n + 1
+        if _multiset_overlap(t_counts, seg) < seg_min_overlap:
+            continue
+        upper = seg_len - n + 1
         for i in range(0, max(1, upper + 1)):
             same_len_w = seg[i:i + n]
             if len(same_len_w) == n:
                 # 等长替换 1 字：相同字数 ≥ n-1
                 same = sum(1 for a, b in zip(t, same_len_w) if a == b)
-                if same >= n - 1:
+                if same >= min_same:
                     return True
             if n >= 4:
-                # 容忍 1 字增删（窗口长度 n-1 / n+1）
-                for w in (seg[i:i + n - 1], seg[i:i + n + 1]):
-                    if w and abs(len(w) - n) == 1 \
-                            and SequenceMatcher(None, t, w).ratio() >= 0.75:
-                        return True
+                # 容忍 1 字增删（窗口长度 n-1 / n+1）；先用字符交集上界剪枝
+                w_short = seg[i:i + n - 1]
+                if len(w_short) == n - 1 \
+                        and _multiset_overlap(t_counts, w_short) >= min_lcs_short \
+                        and SequenceMatcher(None, t, w_short).ratio() >= 0.75:
+                    return True
+                w_long = seg[i:i + n + 1]
+                if len(w_long) == n + 1 \
+                        and _multiset_overlap(t_counts, w_long) >= min_lcs_long \
+                        and SequenceMatcher(None, t, w_long).ratio() >= 0.75:
+                    return True
     return False
 
 
@@ -178,6 +205,16 @@ def keyword_hits(tables: List[Tuple[str, List[LoreEntry]]],
     - 条目配了 scan_depth 时，在最近 N 条消息里扫描，否则只看当前文本。
     """
     out: List[Tuple[str, LoreEntry]] = []
+    depth_cache: Dict[int, str] = {}
+    past_cache: Dict[int, List[str]] = {}
+
+    def _get_past(win: int) -> List[str]:
+        cached = past_cache.get(win)
+        if cached is None:
+            cached = _past_texts(text, scan_texts, win)
+            past_cache[win] = cached
+        return cached
+
     for kind, table in tables:
         for e in table or []:
             if not entry_enabled(e):
@@ -191,21 +228,25 @@ def keyword_hits(tables: List[Tuple[str, List[LoreEntry]]],
             haystack = text
             depth = getattr(e, "scan_depth", None)
             if depth and depth > 0 and scan_texts:
-                haystack = "\n".join(scan_texts[-int(depth):])
+                d_int = int(depth)
+                haystack = depth_cache.get(d_int)
+                if haystack is None:
+                    haystack = "\n".join(scan_texts[-d_int:])
+                    depth_cache[d_int] = haystack
             matched = entry_matches(e, haystack, render_key)
             # sticky：命中后在接下来 N 条消息内继续保持激活
             sticky = getattr(e, "sticky", None)
             if not matched and sticky:
                 matched = any(
                     entry_matches(e, item, render_key)
-                    for item in _past_texts(haystack, scan_texts, sticky)
+                    for item in _get_past(int(sticky))
                 )
             # cooldown：最近 N 条消息内命中过，则本次不再激活
             cooldown = getattr(e, "cooldown", None)
             if matched and cooldown:
                 if any(
                     entry_matches(e, item, render_key)
-                    for item in _past_texts(haystack, scan_texts, cooldown)
+                    for item in _get_past(int(cooldown))
                 ):
                     matched = False
             if matched:

@@ -5,7 +5,15 @@
  * 本模块再对链接、图片地址、style/class 做二次收紧。
  */
 
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
+const hasControlChar = (value: string): boolean => {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) {
+      return true
+    }
+  }
+  return false
+}
 const SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
 const SAFE_LINK_PROTOCOLS = ['http:', 'https:', 'mailto:']
 const SAFE_CLASS_RE = /^safe-[a-z0-9_-]+$/i
@@ -109,7 +117,7 @@ const FORBIDDEN_STYLE_VALUE =
 /** 链接：http/https/mailto、站内路径、相对路径；其余返回空串。 */
 export const safeLinkHref = (raw: string): string => {
   const url = (raw || '').trim()
-  if (!url || CONTROL_CHARS.test(url)) {
+  if (!url || hasControlChar(url)) {
     return ''
   }
   // 页内锚点与站内绝对路径
@@ -151,7 +159,7 @@ export const safeImageSrc = (
   options: { external: boolean }
 ): string => {
   const url = (raw || '').trim()
-  if (!url || CONTROL_CHARS.test(url)) {
+  if (!url || hasControlChar(url)) {
     return ''
   }
   if (url.startsWith('//')) {

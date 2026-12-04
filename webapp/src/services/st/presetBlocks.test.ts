@@ -20,6 +20,13 @@ const block = (
 
 const names = (entries: { name: string }[]) => entries.map((entry) => entry.name)
 
+const must = <T>(value: T | undefined, label: string): T => {
+  if (value === undefined) {
+    throw new Error(`missing ${label}`)
+  }
+  return value
+}
+
 describe('presetHeading', () => {
   it('识别 ----分类---- 分隔块', () => {
     expect(presetHeading(block('----角色控制----'))).toBe('角色控制')
@@ -63,17 +70,17 @@ describe('groupPresetBlocks', () => {
     expect(layout.total).toBe(15)
     const byKind = new Map(layout.groups.map((group) => [group.kind, group]))
 
-    expect(names(byKind.get('role')!.entries)).toEqual(['😸情绪别太激烈', '😸活人感加强'])
-    expect(names(byKind.get('format')!.entries)).toEqual([
+    expect(names(must(byKind.get('role'), 'role').entries)).toEqual(['😸情绪别太激烈', '😸活人感加强'])
+    expect(names(must(byKind.get('format'), 'format').entries)).toEqual([
       '📏<game>标签（别关）',
       '📏行动选项',
     ])
-    expect(names(byKind.get('engine')!.entries)).toEqual(['⚙️防媚User'])
-    expect(byKind.get('engine')!.enabled).toBe(0)
-    expect(names(byKind.get('doc')!.entries)).toEqual(['（必看）免责声明'])
-    expect(names(byKind.get('no-close')!.entries)).toEqual(['（不要关）召唤术'])
+    expect(names(must(byKind.get('engine'), 'engine').entries)).toEqual(['⚙️防媚User'])
+    expect(must(byKind.get('engine'), 'engine').enabled).toBe(0)
+    expect(names(must(byKind.get('doc'), 'doc').entries)).toEqual(['（必看）免责声明'])
+    expect(names(must(byKind.get('no-close'), 'no-close').entries)).toEqual(['（不要关）召唤术'])
 
-    const nsfw = byKind.get('nsfw')!
+    const nsfw = must(byKind.get('nsfw'), 'nsfw')
     expect(nsfw.singles).toHaveLength(1)
     expect(nsfw.singles[0].title).toBe('nsfw风格')
     expect(names(nsfw.singles[0].entries)).toEqual([
@@ -89,7 +96,7 @@ describe('groupPresetBlocks', () => {
     expect(nsfw.total).toBe(3)
     expect(nsfw.enabled).toBe(1)
 
-    const style = byKind.get('style')!
+    const style = must(byKind.get('style'), 'style')
     expect(style.singles[0].title).toBe('文风')
     expect(style.singles[0].entries.map((entry) => entry.label)).toEqual([
       '五感',
@@ -97,7 +104,10 @@ describe('groupPresetBlocks', () => {
     ])
 
     // 要X / 不要X 归成互斥组，标题取公共部分
-    const section = layout.groups.find((group) => group.title === '格式要求')!
+    const section = must(
+      layout.groups.find((group) => group.title === '格式要求'),
+      '格式要求'
+    )
     expect(section.singles[0].title).toBe('转述')
     expect(names(section.singles[0].entries)).toEqual(['要转述', '不要转述'])
     expect(section.singles[0].entries[0].enabled).toBe(false)
@@ -114,13 +124,19 @@ describe('groupPresetBlocks', () => {
     expect(layout.total).toBe(5)
     // 猫神分组排在前面
     expect(layout.groups[0].title).toBe('角色控制')
-    const role = layout.groups.find((group) => group.title === '角色控制')!
+    const role = must(
+      layout.groups.find((group) => group.title === '角色控制'),
+      '角色控制'
+    )
     expect(role.single).toBe(false)
     expect(role.entries.map((entry) => entry.label)).toEqual([
       '😸情绪别太激烈',
       '😸活人感加强',
     ])
-    const radio = layout.groups.find((group) => group.title === '玩家输入转述')!
+    const radio = must(
+      layout.groups.find((group) => group.title === '玩家输入转述'),
+      '玩家输入转述'
+    )
     expect(radio.single).toBe(true)
     expect(radio.entries.map((entry) => entry.label)).toEqual([
       '要转述（扩写玩家行动）',
@@ -164,7 +180,10 @@ describe('groupPresetBlocks', () => {
     const kinds = layout.groups.map((group) => group.kind)
     expect(kinds).toContain('deprecated')
     expect(kinds).toContain('doc')
-    const deprecated = layout.groups.find((group) => group.kind === 'deprecated')!
+    const deprecated = must(
+      layout.groups.find((group) => group.kind === 'deprecated'),
+      'deprecated'
+    )
     expect(names(deprecated.entries)).toEqual([
       '（废弃无效）📘COT核查清单·精简档',
       '🛡️（废弃）强破限',

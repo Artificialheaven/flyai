@@ -94,8 +94,8 @@ const asString = (value: unknown): string => (typeof value === 'string' ? value 
 
 /** id 后端理论上是字符串，兼容个别帧直接给数字序号的情况 */
 const asId = (value: unknown): string => {
-  if (typeof value === 'string') return value
-  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  if (typeof value === 'string') {return value}
+  if (typeof value === 'number' && Number.isFinite(value)) {return String(value)}
   return ''
 }
 

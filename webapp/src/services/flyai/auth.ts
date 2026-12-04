@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { showToast } from '../../components/base/toastState.js'
 import { translate } from '../../i18n/index.js'
+import { registerAuthBridge } from './authBridge.js'
 import { request } from './client.js'
 
 export type Role = 'admin' | 'user'
@@ -157,6 +158,11 @@ export const useAuth = create<AuthState>((set, get) => ({
     showToast(translate('sessionExpired'))
   },
 }))
+
+registerAuthBridge({
+  getToken: () => useAuth.getState().token,
+  onSessionExpired: () => useAuth.getState().handleSessionExpired(),
+})
 
 /** 登录页能力探测；后端关闭邮件验证时两个标志都为 false */
 export const fetchRegisterInfo = (): Promise<RegisterInfo> =>

@@ -6,7 +6,7 @@ type JsonSchema = Record<string, unknown>
 const propType = (prop: JsonSchema): string => String(prop.type || (prop.enum ? 'string' : 'string'))
 
 const defaultValue = (prop: JsonSchema): unknown => {
-  if (prop.default !== undefined) return prop.default
+  if (prop.default !== undefined) {return prop.default}
   switch (propType(prop)) {
     case 'boolean':
       return false

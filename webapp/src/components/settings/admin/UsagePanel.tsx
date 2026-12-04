@@ -103,7 +103,7 @@ export const UsagePanel = () => {
     try {
       const status = await getDeepSeekStatus()
       setDsStatus(status)
-      if (status.model) setDsModel(status.model)
+      if (status.model) {setDsModel(status.model)}
       if (status.configured) {
         const balance = await getDeepSeekBalance().catch(() => null)
         setDsBalances(balance?.balances || [])
@@ -123,11 +123,11 @@ export const UsagePanel = () => {
   useEffect(() => {
     const onFocus = () => {
       const at = Number(sessionStorage.getItem('flyai-deepseek-login') || 0)
-      if (!at) return
+      if (!at) {return}
       sessionStorage.removeItem('flyai-deepseek-login')
-      if (Date.now() - at > 15 * 60 * 1000) return
+      if (Date.now() - at > 15 * 60 * 1000) {return}
       const url = dsStatus?.platform.api_keys
-      if (!url) return
+      if (!url) {return}
       const opened = window.open(url, '_blank', 'noopener')
       setDsNotice(opened ? t('usageDeepSeekOpenKeys') : t('usageDeepSeekOpenKeysManual'))
     }
@@ -143,7 +143,7 @@ export const UsagePanel = () => {
   }
 
   const connectDeepSeekKey = async () => {
-    if (dsBusy || !dsKey.trim()) return
+    if (dsBusy || !dsKey.trim()) {return}
     setDsBusy(true)
     try {
       await connectDeepSeek(dsKey.trim(), dsModel, true)

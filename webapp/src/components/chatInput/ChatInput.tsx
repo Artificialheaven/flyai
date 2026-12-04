@@ -210,7 +210,8 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
           return
         }
       } catch (error) {
-        console.warn('[extensions] slash failed', error)
+        showToast(error instanceof Error ? error.message : String(error))
+        return
       }
     }
     // 文本与图片由提交动作读取最新快照，不使用上一次渲染的草稿；

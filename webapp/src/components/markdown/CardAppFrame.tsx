@@ -297,7 +297,7 @@ export const CardAppFrame = memo(function CardAppFrame({
     let cancelled = false
     void request<{ variables: Record<string, unknown> }>('/api/st/global-vars')
       .then((data) => {
-        if (cancelled) return
+        if (cancelled) {return}
         const value = data.variables || {}
         globalRef.current = value
         setGlobalVariables(value)
@@ -319,7 +319,11 @@ export const CardAppFrame = memo(function CardAppFrame({
   }, [contextChat])
 
   const doc = useMemo(() => {
+    // reloadKey 用于点击刷新时以 ref 中的最新消息/变量重新构建 iframe 文档
     const latest = latestRef.current
+    if (reloadKey < 0) {
+      return ''
+    }
     return buildCardAppDoc(html, {
       message: latest.message,
       variables: latest.variables,
@@ -466,20 +470,22 @@ export const CardAppFrame = memo(function CardAppFrame({
 
   useEffect(() => {
     mountedRef.current = true
+    const tickets = confirmTicketsRef.current
+    const fetches = pendingFetchesRef.current
     return () => {
       mountedRef.current = false
-      for (const ticket of confirmTicketsRef.current) {
+      for (const ticket of tickets) {
         ticket.cancel()
       }
-      confirmTicketsRef.current.clear()
+      tickets.clear()
       const current = currentConfirmRef.current
       currentConfirmRef.current = null
       current?.resolve(false)
       current?.release()
-      for (const controller of pendingFetchesRef.current.values()) {
+      for (const controller of fetches.values()) {
         controller.abort()
       }
-      pendingFetchesRef.current.clear()
+      fetches.clear()
     }
   }, [])
 
@@ -534,7 +540,7 @@ export const CardAppFrame = memo(function CardAppFrame({
             // 不再把整张 table（大卡可达数十 MB）塞进角色副本。
             await writeSessionWorld(target.sessionId, intent.entries, (percent, attempt) => {
               setCardActivityProgress(percent)
-              if (attempt > 1) setCardActivityAttempt(attempt)
+              if (attempt > 1) {setCardActivityAttempt(attempt)}
             })
           } else {
             await writeSessionCharacter(target.sessionId, intent.fields)

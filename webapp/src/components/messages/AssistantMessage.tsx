@@ -12,6 +12,7 @@ import type { RegexScript, StPanel } from '../../services/flyai/types.js'
 import type { CardAppCapabilities, CardAppWriteContext } from '../../services/st/cardApp.js'
 import { CardAppHostContext, type CardAppHost } from '../markdown/CardAppFrame.js'
 import { openSettings } from '../settings/settingsDialogState.js'
+import { showToast } from '../base/toastState.js'
 import { IconButton } from '../base/IconButton.js'
 import { Button } from '../base/Button.js'
 import { Markdown } from '../markdown/Markdown.js'
@@ -172,12 +173,14 @@ export const AssistantMessage = memo(function AssistantMessage({
   const [promptData, setPromptData] = useState<PromptArchive | null>(null)
   const [promptLoading, setPromptLoading] = useState(false)
   const openPrompt = async () => {
-    if (promptLoading) return
+    if (promptLoading) {
+      return
+    }
     setPromptLoading(true)
     try {
       setPromptData(await getMessagePrompt(sessionId, message.id))
     } catch {
-      window.alert(t('promptDialogEmpty'))
+      showToast(t('promptDialogEmpty'))
     } finally {
       setPromptLoading(false)
     }
