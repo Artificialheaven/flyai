@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { isOpenSiderSwipe } from './swipeGesture.js'
 import { openMobileSider, useMobileSider } from './mobileSiderState.js'
 
-/** 纵向先动这么多像素说明用户在滚动页面，不再等左滑判定 */
+/** 纵向先动这么多像素说明用户在滚动页面，不再等右滑判定 */
 const VERTICAL_SLOP = 12
 
 /** 滑动结束后浏览器还可能补发 click，这段时间内拦掉一次，避免误触 */
@@ -31,7 +31,7 @@ const startsInEditable = (target: EventTarget | null) =>
   target.closest('input, textarea, select, [contenteditable="true"], [data-swipe-ignore]') !== null
 
 /**
- * 移动端主界面左滑打开侧边栏抽屉。
+ * 移动端主界面右滑打开侧边栏抽屉。
  *
  * 返回挂到主内容容器上的 ref；只监听该容器，抽屉与遮罩上的手势不受影响。
  */

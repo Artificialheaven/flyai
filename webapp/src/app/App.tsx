@@ -65,7 +65,7 @@ export const App = () => {
     state.activeId === null ? false : state.sessionLoadErrors[state.activeId] === true
   )
   const frameRef = useMobileViewport(isMobile)
-  // 主界面向左滑动打开侧边栏抽屉
+  // 主界面向右滑动打开侧边栏抽屉
   const mainRef = useSwipeToOpenSider(isMobile)
   const streaming = useChatStore((state) =>
     state.activeId === null ? false : Object.hasOwn(state.streaming, state.activeId)
