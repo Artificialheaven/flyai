@@ -1,19 +1,21 @@
 import { describe, expect, it } from 'vitest'
-import { isOpenSiderSwipe } from './swipeGesture.js'
+import { shouldOpenSider } from './swipeGesture.js'
 
-describe('isOpenSiderSwipe', () => {
-  it('向右滑够距离且接近水平时打开侧边栏', () => {
-    expect(isOpenSiderSwipe(100, 300, 200, 304, 200)).toBe(true)
-    expect(isOpenSiderSwipe(100, 300, 200, 340, 200)).toBe(true)
+describe('shouldOpenSider', () => {
+  it('右滑过半时展开', () => {
+    expect(shouldOpenSider(0, 300)).toBe(true)
+    expect(shouldOpenSider(-100, 300)).toBe(true)
+    expect(shouldOpenSider(-149, 300)).toBe(true)
   })
 
-  it('距离不够、方向相反或斜向滚动时忽略', () => {
-    expect(isOpenSiderSwipe(100, 300, 140, 300, 200)).toBe(false)
-    expect(isOpenSiderSwipe(100, 300, 0, 300, 200)).toBe(false)
-    expect(isOpenSiderSwipe(120, 300, 200, 380, 200)).toBe(false)
+  it('不到一半时收回', () => {
+    expect(shouldOpenSider(-151, 300)).toBe(false)
+    expect(shouldOpenSider(-300, 300)).toBe(false)
   })
 
-  it('长按后再拖动（选字）不触发', () => {
-    expect(isOpenSiderSwipe(100, 300, 200, 300, 700)).toBe(false)
+  it('越界位移先夹到范围内，宽度非法时保持关闭', () => {
+    expect(shouldOpenSider(80, 300)).toBe(true)
+    expect(shouldOpenSider(-500, 300)).toBe(false)
+    expect(shouldOpenSider(0, 0)).toBe(false)
   })
 })

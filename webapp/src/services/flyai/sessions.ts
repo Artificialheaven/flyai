@@ -58,6 +58,30 @@ export const clearSession = async (sid: string): Promise<void> => {
   await request<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(sid)}/clear`, { method: 'POST' })
 }
 
+/** 手动压缩的早期对话摘要（当前窗口，随会话属性持久化） */
+export type SessionCompact = {
+  summary: string
+  /** 被压缩到的最后一条消息 id；之后的历史仍完整发送 */
+  through: string
+  count: number
+  chars: number
+  updated_at: string
+}
+
+/** 把当前窗口的早期对话压缩成摘要；后续请求只发送摘要 + 最近轮次 */
+export const compactSession = (sid: string, threadId?: string) =>
+  request<{ ok: boolean; thread_id: string } & SessionCompact>('/api/chat/compact', {
+    method: 'POST',
+    body: JSON.stringify({ session_id: sid, thread_id: threadId }),
+  })
+
+/** 取消手动压缩，恢复发送完整历史 */
+export const clearSessionCompact = (sid: string, threadId?: string) =>
+  request<{ ok: boolean; cleared: boolean }>('/api/chat/compact/clear', {
+    method: 'POST',
+    body: JSON.stringify({ session_id: sid, thread_id: threadId }),
+  })
+
 /** 完整房间：members/threads/messages 都在这里，列表项拿不到 */
 export const getSession = async (sid: string): Promise<SessionDetail> => {
   const detail = await request<SessionDetail>(`/api/sessions/${encodeURIComponent(sid)}`, {

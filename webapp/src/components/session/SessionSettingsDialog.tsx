@@ -11,7 +11,11 @@ import {
   publishSessionCharacter,
   saveSessionCharacter,
 } from '../../services/flyai/rooms.js'
-import { getSession as fetchSessionDetail } from '../../services/flyai/sessions.js'
+import {
+  clearSessionCompact,
+  compactSession,
+  getSession as fetchSessionDetail,
+} from '../../services/flyai/sessions.js'
 import type { Character, CharacterSummary, WorldSummary } from '../../services/flyai/types.js'
 import { downloadBlob } from '../../services/native.js'
 import { Button } from '../base/Button.js'
@@ -395,6 +399,57 @@ export const SessionSettingsDialog = ({
               </div>
             </div>
             <div className={styles.hint}>{t('sessionDisabledToolsHint')}</div>
+            <div className={styles.fieldRow}>
+              <div className={styles.fieldLabel}>{t('sessionContextCompact')}</div>
+              <div className={styles.fieldControl}>
+                <Button
+                  variant="outlined"
+                  size="s"
+                  disabled={Boolean(busy)}
+                  onClick={() =>
+                    void run(
+                      'compact',
+                      async () => {
+                        await compactSession(sessionId, session.threadId)
+                        await reloadSession(sessionId)
+                      },
+                      t('sessionContextCompactDone')
+                    )
+                  }
+                >
+                  {busy === 'compact'
+                    ? t('sessionContextCompacting')
+                    : t('sessionContextCompactAction')}
+                </Button>
+                {session.compact ? (
+                  <Button
+                    variant="outlined"
+                    size="s"
+                    disabled={Boolean(busy)}
+                    onClick={() =>
+                      void run(
+                        'compact-clear',
+                        async () => {
+                          await clearSessionCompact(sessionId, session.threadId)
+                          await reloadSession(sessionId)
+                        },
+                        t('sessionContextCompactCleared')
+                      )
+                    }
+                  >
+                    {t('sessionContextCompactClear')}
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+            <div className={styles.hint}>
+              {session.compact
+                ? t('sessionContextCompactStatus', {
+                    count: session.compact.count,
+                    chars: session.compact.chars,
+                  })
+                : t('sessionContextCompactHint')}
+            </div>
           </div>
 
           <div className={styles.section}>

@@ -770,6 +770,10 @@ const mapSession = async (detail: SessionDetail, preferredThreadId?: string): Pr
             : null,
       }
     : undefined
+  const compactMap =
+    detail.attributes && typeof detail.attributes.context_compact === 'object'
+      ? (detail.attributes.context_compact as Record<string, Session['compact']>)
+      : undefined
   return {
     id: detail.id,
     title: detail.title,
@@ -778,6 +782,7 @@ const mapSession = async (detail: SessionDetail, preferredThreadId?: string): Pr
     messages,
     threadId: thread?.id,
     threadKind: thread?.kind,
+    compact: thread && compactMap ? compactMap[thread.id] : undefined,
     readOnly: detail.mode === 'galgame',
     pinned: detail.pinned,
     tokenUsage: detail.token_usage,

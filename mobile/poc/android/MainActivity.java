@@ -801,6 +801,30 @@ public class MainActivity extends Activity {
             return "{\"ok\":true}";
         }
 
+        /** 轻触反馈：手势越界、删除确认等交互调用（对应标准壳的 Haptics 插件） */
+        @JavascriptInterface
+        public String vibrate(String token, String ms) {
+            if (!updateToken.equals(token)) return errorJson("forbidden");
+            long duration;
+            try {
+                duration = Long.parseLong(ms);
+            } catch (Exception e) {
+                duration = 10;
+            }
+            final long millis = Math.max(1, Math.min(60, duration));
+            runOnUiThread(() -> {
+                try {
+                    android.os.Vibrator vibrator =
+                            (android.os.Vibrator) getSystemService(VIBRATOR_SERVICE);
+                    if (vibrator != null && vibrator.hasVibrator()) {
+                        vibrator.vibrate(millis);
+                    }
+                } catch (Exception ignored) {
+                }
+            });
+            return "{\"ok\":true}";
+        }
+
         /** 系统状态栏/导航栏颜色随页面主题同步（对应 StatusBar 插件） */
         @JavascriptInterface
         public String setStatusBar(String token, String color, String dark) {

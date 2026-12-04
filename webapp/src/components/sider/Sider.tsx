@@ -1,11 +1,12 @@
 import clsx from 'clsx'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type TouchEvent as ReactTouchEvent } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
   IconCheckedOutline14,
   IconCloseOutline16,
   IconLibraryOutline16,
   IconPanelLeftOutline16,
+  IconPhotoOutline16,
   IconSearchOutline16,
   IconSettingsOutline16,
   IconUsersOutline16,
@@ -28,9 +29,18 @@ import { Modal } from '../base/Modal.js'
 import { showToast } from '../base/toastState.js'
 import { openSettings } from '../settings/settingsDialogState.js'
 import { openLore } from '../lore/loreState.js'
+import { openMediaLibrary } from '../media/mediaLibraryState.js'
 import { openNewRoom } from '../room/newRoomState.js'
 import { useAuth } from '../../services/flyai/auth.js'
-import { closeMobileSider, useMobileSider } from './mobileSiderState.js'
+import {
+  closeMobileSider,
+  endMobileSiderDrag,
+  mobileSiderWidth,
+  moveMobileSiderDrag,
+  siderMaskClickable,
+  useMobileSider,
+} from './mobileSiderState.js'
+import { hapticImpact, hapticTap } from '../../services/haptics.js'
 import { BrandWordmark } from './BrandWordmark.js'
 import { SessionItem } from './SessionItem.js'
 import styles from './Sider.module.css'
@@ -294,6 +304,19 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
           className={styles.settings}
           onClick={() => {
             closeMobileSider()
+            openMediaLibrary()
+          }}
+        >
+          <span className={styles.settingsIcon}>
+            <IconPhotoOutline16 />
+          </span>
+          <span className={styles.settingsLabel}>{t('mediaLibrary')}</span>
+        </button>
+        <button
+          type="button"
+          className={styles.settings}
+          onClick={() => {
+            closeMobileSider()
             openLore()
           }}
         >
@@ -342,6 +365,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
                   setDeletePending(true)
                   try {
                     if (await removeSession(deleting.id)) {
+                      hapticImpact()
                       setDeleting(null)
                     } else {
                       showToast({ key: 'sessionDeleteFailed', type: 'error' })
@@ -384,6 +408,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
                   try {
                     const count = await removeSessions([...selectedIds])
                     if (count > 0) {
+                      hapticImpact()
                       showToast({
                         key: 'sessionBatchDeleteDone',
                         params: { count },
@@ -414,39 +439,127 @@ type SessionItemProps = {
   onOpen?: () => void
 }
 
-/** 抽屉滑入/滑出动画时长，与 Sider.module.css 里的 keyframes 保持一致 */
+/** 抽屉滑入/滑出动画时长，与 Sider.module.css 里的 transition 保持一致 */
 const DRAWER_ANIMATION_MS = 260
 
-/** 移动端抽屉：浮在页面上方，从左滑入；点空白区域关闭，关闭时先滑出再卸载。 */
+/** 抽屉左滑关闭时的起始阈值与触感阈值 */
+const CLOSE_START = 8
+
+type CloseDrag = {
+  startX: number
+  offset: number
+  active: boolean
+  haptic: boolean
+}
+
+/**
+ * 移动端抽屉：浮在页面上方，跟随手指从左侧滑入；点遮罩或左滑抽屉关闭。
+ * 关闭动画结束后再卸载，避免瞬间消失。
+ */
 export const MobileSider = () => {
   const open = useMobileSider((state) => state.open)
+  const dragging = useMobileSider((state) => state.dragging)
+  const offset = useMobileSider((state) => state.offset)
   const [mounted, setMounted] = useState(open)
-  const [closing, setClosing] = useState(false)
+  // visible 控制目标位置：挂载后下一帧再置 true，入场才有过渡动画
+  const [visible, setVisible] = useState(false)
+  const closeDrag = useRef<CloseDrag | null>(null)
 
   useEffect(() => {
-    if (open) {
-      setClosing(false)
+    if (open || dragging) {
       setMounted(true)
-      return
+      if (dragging) {
+        setVisible(true)
+        return
+      }
+      const frame = requestAnimationFrame(() => setVisible(true))
+      return () => cancelAnimationFrame(frame)
     }
+    setVisible(false)
     if (!mounted) {
       return
     }
-    setClosing(true)
-    const timer = window.setTimeout(() => {
-      setMounted(false)
-      setClosing(false)
-    }, DRAWER_ANIMATION_MS)
+    const timer = window.setTimeout(() => setMounted(false), DRAWER_ANIMATION_MS)
     return () => window.clearTimeout(timer)
-  }, [open, mounted])
+  }, [open, dragging, mounted])
 
   if (!mounted) {
     return null
   }
+
+  const width = mobileSiderWidth()
+  const progress = dragging ? Math.max(0, Math.min(1, 1 + offset / width)) : visible ? 1 : 0
+
+  const onTouchStart = (event: ReactTouchEvent<HTMLDivElement>) => {
+    // 会话项自己处理左滑快捷操作；输入框/按钮上的横向拖动也不抢
+    if (
+      event.target instanceof Element &&
+      event.target.closest('input, textarea, button, [data-sider-item]')
+    ) {
+      closeDrag.current = null
+      return
+    }
+    closeDrag.current =
+      event.touches.length === 1
+        ? { startX: event.touches[0].clientX, offset: 0, active: false, haptic: false }
+        : null
+  }
+
+  const onTouchMove = (event: ReactTouchEvent<HTMLDivElement>) => {
+    const drag = closeDrag.current
+    if (!drag || event.touches.length !== 1) {
+      return
+    }
+    const dx = event.touches[0].clientX - drag.startX
+    if (!drag.active) {
+      if (dx > -CLOSE_START) {
+        return
+      }
+      drag.active = true
+    }
+    drag.offset = Math.max(-width, Math.min(0, dx))
+    moveMobileSiderDrag(drag.offset)
+    if (!drag.haptic && drag.offset < -width / 2) {
+      drag.haptic = true
+      hapticTap()
+    }
+  }
+
+  const finishCloseDrag = () => {
+    const drag = closeDrag.current
+    closeDrag.current = null
+    if (drag?.active) {
+      endMobileSiderDrag(drag.offset)
+    }
+  }
+
   return (
     <>
-      <div className={styles.drawerMask} onClick={closeMobileSider} />
-      <div className={clsx(styles.drawer, closing && styles.drawerClosing)}>
+      <div
+        className={clsx(
+          styles.drawerMask,
+          visible && styles.drawerMaskOpen,
+          dragging && styles.drawerMaskDragging
+        )}
+        style={dragging ? { opacity: progress } : undefined}
+        onClick={() => {
+          if (siderMaskClickable()) {
+            closeMobileSider()
+          }
+        }}
+      />
+      <div
+        className={clsx(
+          styles.drawer,
+          (visible || dragging) && styles.drawerOpen,
+          dragging && styles.drawerDragging
+        )}
+        style={dragging ? { transform: `translateX(${offset}px)` } : undefined}
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
+        onTouchEnd={finishCloseDrag}
+        onTouchCancel={finishCloseDrag}
+      >
         <Sider mobile />
       </div>
     </>

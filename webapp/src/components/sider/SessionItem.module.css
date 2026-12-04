@@ -1,3 +1,54 @@
+/* 左滑快捷操作：操作区垫在条目下方，条目左移后露出 */
+.swipeWrap {
+  position: relative;
+  overflow: hidden;
+  border-radius: 12px;
+}
+
+.swipeActions {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  width: 168px;
+}
+
+.swipeAction {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 0;
+  border: none;
+  font: inherit;
+  font-size: 11px;
+  line-height: 14px;
+  cursor: pointer;
+  user-select: none;
+
+  span {
+    font-size: 11px;
+  }
+}
+
+.swipePin {
+  background: var(--dsw-specific-sidebar-nav-item-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.swipeRename {
+  background: var(--dsw-alias-bg-layer-3);
+  color: var(--dsw-alias-label-primary);
+}
+
+.swipeDelete {
+  background: #e5484d;
+  color: #fff;
+}
+
 .item {
   position: relative;
   display: flex;
@@ -10,6 +61,7 @@
   line-height: 22px;
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
+  transition: transform 200ms ease;
 
   &.active {
     background-color: var(--dsw-specific-sidebar-nav-item-active-accent);
@@ -114,6 +166,11 @@
   outline: none;
 }
 
+/* 跟手拖动时去掉过渡，松手后再吸附 */
+.swiping {
+  transition: none;
+}
+
 @media (hover: none) {
   .action {
     display: flex;
@@ -121,6 +178,14 @@
 }
 
 @media not all and (min-width: 768px) {
+  .swipeWrap {
+    border-radius: 16px;
+  }
+
+  .swipeAction span {
+    font-size: 12px;
+  }
+
   .item {
     height: 44px;
     padding: 11px 6px 11px 12px;

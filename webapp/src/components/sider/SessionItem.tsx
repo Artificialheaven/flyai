@@ -1,5 +1,6 @@
 import clsx from 'clsx'
-import { memo, useState } from 'react'
+import { memo, useRef, useState, type TouchEvent as ReactTouchEvent } from 'react'
+import { create } from 'zustand'
 import { translate, useTranslate } from '../../i18n/index.js'
 import {
   IconCheckOutline16,
@@ -25,7 +26,16 @@ import { IconButton } from '../base/IconButton.js'
 import { Menu } from '../base/Menu.js'
 import { showToast } from '../base/toastState.js'
 import { closeMobileSider } from './mobileSiderState.js'
+import { hapticTap } from '../../services/haptics.js'
 import styles from './SessionItem.module.css'
+
+/** 左滑露出的操作区宽度（3 × 56px），与 CSS 保持一致 */
+const ACTION_WIDTH = 168
+/** 手势判定：横向位移先到这么多像素才进入滑动 */
+const SWIPE_START = 8
+
+/** 同一时间只展开一行快捷操作 */
+const useSwipeRow = create<{ openId: string | null }>(() => ({ openId: null }))
 
 const runExport = (task: Promise<void>) => {
   void task.catch((error: unknown) => {
@@ -66,6 +76,82 @@ export const SessionItem = memo(function SessionItem({
   const t = useTranslate()
   const [editing, setEditing] = useState(false)
   const displayTitle = session.title || t('untitledChat')
+  const openId = useSwipeRow((state) => state.openId)
+  const revealed = openId === session.id
+  const [dragOffset, setDragOffset] = useState<number | null>(null)
+  const gesture = useRef<{
+    startX: number
+    startY: number
+    offset: number
+    horizontal: boolean
+    haptic: boolean
+  } | null>(null)
+  const suppressClick = useRef(false)
+
+  const closeActions = () => {
+    if (useSwipeRow.getState().openId === session.id) {
+      useSwipeRow.setState({ openId: null })
+    }
+  }
+
+  const onTouchStart = (event: ReactTouchEvent<HTMLDivElement>) => {
+    if (selecting || event.touches.length !== 1) {
+      gesture.current = null
+      return
+    }
+    gesture.current = {
+      startX: event.touches[0].clientX,
+      startY: event.touches[0].clientY,
+      offset: revealed ? -ACTION_WIDTH : 0,
+      horizontal: false,
+      haptic: false,
+    }
+  }
+
+  const onTouchMove = (event: ReactTouchEvent<HTMLDivElement>) => {
+    const drag = gesture.current
+    if (!drag || event.touches.length !== 1) {
+      return
+    }
+    const dx = event.touches[0].clientX - drag.startX
+    const dy = event.touches[0].clientY - drag.startY
+    if (!drag.horizontal) {
+      // 纵向滚动优先；横向滑动超过阈值才接管（已展开时右滑可收回）
+      if (Math.abs(dy) > 12 && Math.abs(dy) >= Math.abs(dx)) {
+        gesture.current = null
+        return
+      }
+      if (Math.abs(dx) < SWIPE_START) {
+        return
+      }
+      drag.horizontal = true
+    }
+    drag.offset = Math.max(-ACTION_WIDTH, Math.min(0, drag.offset + dx))
+    drag.startX = event.touches[0].clientX
+    setDragOffset(drag.offset)
+    if (!drag.haptic && drag.offset < -ACTION_WIDTH / 2) {
+      drag.haptic = true
+      hapticTap()
+    }
+  }
+
+  const finishSwipe = () => {
+    const drag = gesture.current
+    gesture.current = null
+    setDragOffset(null)
+    if (!drag || !drag.horizontal) {
+      return
+    }
+    suppressClick.current = true
+    window.setTimeout(() => {
+      suppressClick.current = false
+    }, 400)
+    const open = drag.offset < -ACTION_WIDTH / 2
+    useSwipeRow.setState({ openId: open ? session.id : null })
+    if (open) {
+      hapticTap()
+    }
+  }
 
   if (editing) {
     const finish = (title: string) => {
@@ -92,15 +178,76 @@ export const SessionItem = memo(function SessionItem({
     )
   }
 
+  const translate = dragOffset !== null ? dragOffset : revealed ? -ACTION_WIDTH : 0
+
   return (
-    <div
+    <div className={styles.swipeWrap} data-sider-item>
+      {selecting ? null : (
+        <div className={styles.swipeActions} aria-hidden={!revealed}>
+          <button
+            type="button"
+            className={clsx(styles.swipeAction, styles.swipePin)}
+            onClick={(event) => {
+              event.stopPropagation()
+              closeActions()
+              pinSession(session.id, !session.pinned)
+            }}
+          >
+            <IconRightUpOutline14 />
+            <span>
+              {session.pinned
+                ? t('sessionItemMenuUnpinOption')
+                : t('sessionItemMenuPinOption')}
+            </span>
+          </button>
+          <button
+            type="button"
+            className={clsx(styles.swipeAction, styles.swipeRename)}
+            onClick={(event) => {
+              event.stopPropagation()
+              closeActions()
+              setEditing(true)
+            }}
+          >
+            <IconEditOutline16 />
+            <span>{t('sessionItemMenuRenameOption')}</span>
+          </button>
+          <button
+            type="button"
+            className={clsx(styles.swipeAction, styles.swipeDelete)}
+            onClick={(event) => {
+              event.stopPropagation()
+              closeActions()
+              onDelete()
+            }}
+          >
+            <IconTrashOutline16 />
+            <span>{t('delete')}</span>
+          </button>
+        </div>
+      )}
+      <div
       className={clsx(
         styles.item,
         active && styles.active,
         selecting && selected && styles.selected,
-        snippet !== undefined && styles.withSubtitle
+        snippet !== undefined && styles.withSubtitle,
+        dragOffset !== null && styles.swiping
       )}
+      style={translate !== 0 ? { transform: `translateX(${translate}px)` } : undefined}
+      onTouchStart={onTouchStart}
+      onTouchMove={onTouchMove}
+      onTouchEnd={finishSwipe}
+      onTouchCancel={finishSwipe}
       onClick={() => {
+        if (suppressClick.current) {
+          suppressClick.current = false
+          return
+        }
+        if (revealed || dragOffset !== null) {
+          closeActions()
+          return
+        }
         if (selecting) {
           onToggleSelect?.()
           return
@@ -173,6 +320,7 @@ export const SessionItem = memo(function SessionItem({
           </Menu>
         </div>
       )}
+      </div>
     </div>
   )
 })

@@ -245,6 +245,58 @@ export const deleteFiles = async (ids: string[]): Promise<void> => {
 export const loadFile = async (id: string): Promise<Blob | undefined> =>
   (await (await getDB()).get('files', id))?.blob
 
+/** 媒体库「上传」页：本机会话引用到的原件及归属会话 */
+export type LocalUpload = {
+  id: string
+  name: string
+  mimeType: string
+  size: number
+  isImage: boolean
+  sessionId: string
+  sessionTitle: string
+  blob: Blob
+}
+
+export const listLocalUploads = async (): Promise<LocalUpload[]> => {
+  const database = await getDB()
+  const [sessions, stored] = await Promise.all([
+    database.getAll('sessions'),
+    database.getAll('files'),
+  ])
+  const blobs = new Map(stored.map((file) => [file.id, file.blob]))
+  const seen = new Set<string>()
+  const out: LocalUpload[] = []
+  for (const session of sessions) {
+    for (const message of session.messages) {
+      if (message.role !== 'user') {
+        continue
+      }
+      for (const file of message.files) {
+        if (seen.has(file.id)) {
+          continue
+        }
+        const blob = blobs.get(file.id)
+        if (!blob) {
+          continue
+        }
+        seen.add(file.id)
+        out.push({
+          id: file.id,
+          name: file.name,
+          mimeType: file.mimeType,
+          size: file.size,
+          isImage: file.isImage,
+          sessionId: session.id,
+          sessionTitle: session.title,
+          blob,
+        })
+      }
+    }
+  }
+  out.sort((a, b) => b.size - a.size)
+  return out
+}
+
 /** 清空导入暂存：开始导入前清除上次中断（如关闭页面）遗留的数据，导入失败后清除本次写入。 */
 export const clearStaging = async (): Promise<void> => {
   const tx = (await getDB()).transaction(['sessionsStaging', 'filesStaging'], 'readwrite')

@@ -246,6 +246,33 @@ def _message_char_size(message: Message) -> int:
     return total
 
 
+def _apply_context_summary(
+    messages: List[Message], summary: Optional[Dict[str, Any]]
+) -> List[Message]:
+    """用已压缩的早期对话摘要替换锚点之前的历史（只影响本次请求）。
+
+    summary: {"summary": str, "through": message_id}。锚点消息已不在当前
+    视图（被删/编辑）时保持完整历史，宁可多花 token 也不丢上下文。
+    """
+    if not summary:
+        return messages
+    text = str(summary.get("summary") or "").strip()
+    through = str(summary.get("through") or "")
+    if not text or not through:
+        return messages
+    cut = -1
+    for i, m in enumerate(messages):
+        if m.id == through:
+            cut = i
+    if cut < 0:
+        return messages
+    return [
+        Message(role="system", content="【早期对话摘要】\n" + text,
+                template_source=True),
+        *messages[cut + 1:],
+    ]
+
+
 def _truncate_context(messages: List[Message],
                       limit: int = CONTEXT_TRUNCATE_CHARS) -> List[Message]:
     """请求窗口超过硬上限时只转发最近的历史，返回新列表（不修改入参）。
@@ -336,6 +363,7 @@ async def run_agent_loop(
     template_prompt: Optional[Any] = None,
     quiet_prompt: str = "",
     prompt_capture: Optional[Any] = None,
+    context_summary: Optional[Dict[str, Any]] = None,
 ) -> AsyncIterator[Tuple[str, dict]]:
     """执行 agentic 循环。history 会被原地追加 assistant/tool 消息。
 
@@ -481,6 +509,8 @@ async def run_agent_loop(
         msgs = _keep_recent_turns(msgs, keep_turns)
         # 撤回墓碑永不发给模型（_actor_view 对无归属消息原样保留，必须显式过滤）
         msgs = [m for m in msgs if not getattr(m, "tombstone", None)]
+        # 用户手动压缩过的早期对话：只把摘要与锚点之后的历史发给模型
+        msgs = _apply_context_summary(msgs, context_summary)
         # 酒馆 quiet_prompt：只追加到出站最后一条消息副本，不写入 history。
         # 与 ST 一致，在最后一条提示词末尾换行后拼接。
         if quiet_prompt:

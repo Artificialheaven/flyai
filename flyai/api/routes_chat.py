@@ -150,6 +150,159 @@ async def _summarize_for_compact(provider, head_text: str,
     return note or "（摘要为空，已保留最近工作轮次）"
 
 
+_COMPACT_CHAT_DIRECTIVE = (
+    "你是对话上下文压缩器。阅读下面的早期对话，把它整理成一段客观、简明的纪要，"
+    "供后续对话继续使用：保留登场人物与关系、达成的约定、关键事件与转折、"
+    "持有的物品与线索、尚未完成的事项，保留数字、专有名词与人名。"
+    "不要寒暄、不要编造未发生的内容；用第三人称陈述，输出纯文本。"
+)
+
+
+def _compact_cut_index(messages, keep_turns: int) -> int:
+    """保留最近 keep_turns 个用户轮，返回切点下标（切点之前可压缩）。"""
+    positions = [
+        i for i, m in enumerate(messages)
+        if m.role == "user" and not getattr(m, "tombstone", None)
+    ]
+    if len(positions) <= keep_turns:
+        return -1
+    return positions[-keep_turns]
+
+
+def _render_dialogue_for_summary(messages) -> str:
+    """把待压缩的早期对话渲染成摘要模型的输入文本。"""
+    labels = {"user": "用户", "assistant": "助手",
+              "tool": "工具结果", "system": "系统"}
+    lines = []
+    for m in messages:
+        if getattr(m, "tombstone", None) or getattr(m, "hidden", False):
+            continue
+        content = (m.content or "").strip()
+        calls = getattr(m, "tool_calls", None) or []
+        if calls:
+            names = ", ".join(
+                "%s(%s)" % (getattr(c, "name", ""),
+                            str(getattr(c, "arguments", ""))[:120])
+                for c in calls
+            )
+            content = (content + "\n" if content else "") + "调用工具：" + names
+        if not content:
+            continue
+        who = labels.get(m.role, m.role)
+        if m.role == "assistant" and getattr(m, "name", None):
+            who = str(m.name)
+        lines.append("【%s】%s" % (who, content))
+    return "\n".join(lines)[-60000:]
+
+
+class CompactRequest(BaseModel):
+    session_id: str
+    thread_id: Optional[str] = None
+    keep_turns: int = 10
+    provider_id: Optional[str] = None
+
+
+class CompactClearRequest(BaseModel):
+    session_id: str
+    thread_id: Optional[str] = None
+
+
+def _resolve_compact_thread(session, thread_id: Optional[str]):
+    if thread_id:
+        thread = session.thread(thread_id)
+        if thread is not None:
+            return thread
+    from ..sessions.resolve import primary_thread
+
+    return primary_thread(session)
+
+
+@router.post("/chat/compact")
+async def compact_chat_context(req: CompactRequest, request: Request):
+    """把当前窗口的早期对话压缩成一条摘要，后续请求只发送摘要 + 最近轮次。"""
+    state = request.app.state.flyai
+    sc = state.user(request)
+    _safe_sid(req.session_id)
+    session = sc.store.get(req.session_id)
+    if session is None:
+        raise HTTPException(404, "会话不存在")
+    thread = _resolve_compact_thread(session, req.thread_id)
+    if thread is None:
+        raise HTTPException(404, "窗口不存在")
+    messages = thread_messages(session, thread.id)
+    keep = max(2, min(50, int(req.keep_turns or 10)))
+    cut = _compact_cut_index(messages, keep)
+    if cut <= 0:
+        raise HTTPException(400, "对话还太短，暂时不需要压缩")
+
+    compacts = dict((session.attributes or {}).get("context_compact") or {})
+    prev = compacts.get(thread.id) or {}
+    start = 0
+    if prev.get("through"):
+        idx = next(
+            (i for i, m in enumerate(messages) if m.id == prev["through"]), -1
+        )
+        if idx >= 0:
+            start = idx + 1
+    if cut <= start:
+        raise HTTPException(400, "没有新的早期对话可压缩")
+    head = messages[start:cut]
+    payload = _render_dialogue_for_summary(head)
+    if not payload.strip():
+        raise HTTPException(400, "早期对话没有可压缩的内容")
+    if prev.get("summary"):
+        payload = "【已有摘要】\n%s\n\n【新增对话】\n%s" % (
+            prev["summary"], payload
+        )
+
+    provider_id = (req.provider_id or session.provider_id or "").strip()
+    if not provider_id:
+        for member in session.members:
+            if not getattr(member, "is_user", False) and getattr(member, "provider_id", ""):
+                provider_id = member.provider_id
+                break
+    provider = _resolve_visible_provider(state, sc, provider_id)
+    note = await _summarize_for_compact(
+        provider, payload, _COMPACT_CHAT_DIRECTIVE, session_id=session.id
+    )
+    entry = {
+        "summary": note,
+        "through": messages[cut - 1].id,
+        "count": len(head),
+        "chars": sum(len(m.content or "") for m in head),
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"),
+    }
+    compacts[thread.id] = entry
+    session.attributes = dict(session.attributes or {})
+    session.attributes["context_compact"] = compacts
+    sc.store.save(session)
+    return {"ok": True, "thread_id": thread.id, **entry}
+
+
+@router.post("/chat/compact/clear")
+async def clear_chat_compact(req: CompactClearRequest, request: Request):
+    """取消手动压缩，恢复发送完整历史。"""
+    state = request.app.state.flyai
+    sc = state.user(request)
+    _safe_sid(req.session_id)
+    session = sc.store.get(req.session_id)
+    if session is None:
+        raise HTTPException(404, "会话不存在")
+    thread = _resolve_compact_thread(session, req.thread_id)
+    if thread is None:
+        raise HTTPException(404, "窗口不存在")
+    compacts = dict((session.attributes or {}).get("context_compact") or {})
+    removed = compacts.pop(thread.id, None) is not None
+    if removed:
+        session.attributes = dict(session.attributes or {})
+        if compacts:
+            session.attributes["context_compact"] = compacts
+        else:
+            session.attributes.pop("context_compact", None)
+        sc.store.save(session)
+    return {"ok": True, "cleared": removed}
+
+
 def _install_proactor_services(services: dict, state, sc, member=None) -> None:
     """P3：把自我记忆/承诺存储按开关注入工具服务；缺失或关闭即不注入。"""
     cfg = getattr(state, "config", None)
@@ -1895,6 +2048,9 @@ async def _chat_in_thread(state, sc, session, req: ChatRequest, provider=None,
     if thread is None:
         raise HTTPException(404, "窗口不存在")
     history = thread_messages(session, thread.id)  # 该窗口的独立历史
+    # 用户手动压缩过的早期对话：只在请求侧替换成摘要，落盘历史保持完整
+    _compacts = (getattr(session, "attributes", None) or {}).get("context_compact") or {}
+    thread_summary = _compacts.get(thread.id) if isinstance(_compacts, dict) else None
     quiet_prompt = (getattr(req, "quiet_prompt", None) or "").strip()
 
     # 解析窗口内 AI 座位（按 member_ids 顺序；dm=1 个，group=多个）
@@ -2604,6 +2760,7 @@ async def _chat_in_thread(state, sc, session, req: ChatRequest, provider=None,
                         live_ctx=live_block,
                         quiet_prompt=quiet_prompt,
                         max_tokens=eff_max_tokens,
+                        context_summary=thread_summary,
                         depth_blocks=depth_specs + rendered_preset.depth_blocks,
                         extra_params=rendered_preset.params or None,
                         assistant_prefill=(

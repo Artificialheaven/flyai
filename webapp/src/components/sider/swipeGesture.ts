@@ -1,29 +1,11 @@
-/** 右滑打开侧边栏：横向位移至少这么多像素才响应 */
-export const OPEN_SIDER_DISTANCE = 56
-
-/** 按下到判定之间超过这个时长（长按选字）就不再当作滑动 */
-export const OPEN_SIDER_MAX_MS = 500
-
-/** 横向位移要明显大于纵向（偏离水平方向不超过约 34°） */
-const HORIZONTAL_RATIO = 1.5
-
 /**
- * 是否是「主界面右滑」手势。
- *
- * dx 为手指相对按下点的水平位移（向右为正），要求在限定时间内向右滑够距离，
- * 且不是斜着上下滚动的动作。
+ * 拖动松手判定：抽屉位移过半（或超过固定阈值，取较小者）即吸附展开。
+ * offset 为相对展开位置的位移（0=展开，-width=收起）。
  */
-export const isOpenSiderSwipe = (
-  startX: number,
-  startY: number,
-  endX: number,
-  endY: number,
-  durationMs: number
-) => {
-  const dx = endX - startX
-  const dy = endY - startY
-  if (durationMs > OPEN_SIDER_MAX_MS || dx < OPEN_SIDER_DISTANCE) {
+export const shouldOpenSider = (offset: number, width: number): boolean => {
+  if (width <= 0) {
     return false
   }
-  return Math.abs(dx) > Math.abs(dy) * HORIZONTAL_RATIO
+  const clamped = Math.max(-width, Math.min(0, offset))
+  return clamped > -width / 2
 }

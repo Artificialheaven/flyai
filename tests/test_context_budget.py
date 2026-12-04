@@ -6,8 +6,12 @@ import sys
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from flyai.agent.loop import _message_char_size, _truncate_context
-from flyai.api.routes_chat import _emit_context_warning
+from flyai.agent.loop import (
+    _apply_context_summary,
+    _message_char_size,
+    _truncate_context,
+)
+from flyai.api.routes_chat import _compact_cut_index, _emit_context_warning
 from flyai.schemas import Message, ToolCall
 from flyai.sessions.json_store import JsonSessionStore
 from flyai.sessions.models import Session
@@ -154,3 +158,34 @@ def test_session_json_roundtrip_keeps_context_warned(tmp_path):
     store.save(session)
     loaded = store.get("s1")
     assert loaded.context_warned == {"t1": [200_000, 400_000]}
+
+
+def test_compact_keeps_recent_user_turns():
+    history = []
+    for i in range(5):
+        history.append(Message(role="user", content="u%d" % i))
+        history.append(Message(role="assistant", content="a%d" % i))
+    # 保留最近 2 个用户轮：切点在第 3 个用户消息（下标 6）
+    assert _compact_cut_index(history, 2) == 6
+    assert _compact_cut_index(history, 5) == -1
+
+
+def test_context_summary_replaces_history_before_anchor():
+    history = [
+        Message(role="user", content="old-user", id="u1"),
+        Message(role="assistant", content="old-ai", id="a1"),
+        Message(role="user", content="new-user", id="u2"),
+    ]
+    out = _apply_context_summary(history, {"summary": "早期剧情", "through": "a1"})
+    assert [m.role for m in out] == ["system", "user"]
+    assert out[0].content == "【早期对话摘要】\n早期剧情"
+    assert out[1].content == "new-user"
+
+
+def test_context_summary_missing_anchor_keeps_full_history():
+    history = [
+        Message(role="user", content="a", id="u1"),
+        Message(role="assistant", content="b", id="a1"),
+    ]
+    assert _apply_context_summary(history, {"summary": "x", "through": "gone"}) == history
+    assert _apply_context_summary(history, None) == history

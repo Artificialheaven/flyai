@@ -208,6 +208,14 @@ export type Session = {
   }
   /** 最近一轮实际送进模型的 prompt token（当前上下文水位） */
   contextTokens?: number
+  /** 手动压缩的早期对话摘要（当前窗口）；只影响请求，不影响界面历史 */
+  compact?: {
+    summary: string
+    through: string
+    count: number
+    chars: number
+    updated_at: string
+  }
   /** 单窗口上下文上限；0 表示跟随全局默认 */
   maxTokens?: number
   /** 本会话额外禁用的工具名（会话级覆盖） */

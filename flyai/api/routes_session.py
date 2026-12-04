@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 import uuid
 
 from fastapi import APIRouter, Request, HTTPException, UploadFile, File
@@ -1772,6 +1773,96 @@ def _member_dict_for_client(m):
 def _author_digest(scripts) -> str:
     raw = json.dumps(scripts or [], ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+_IMAGE_MARKER = re.compile(r"\[(?:图片已生成|图片)\]\s*(\S+)")
+_IMAGE_META = re.compile(r"^\[图片参数\]\s*(\{.*\})\s*$", re.M)
+_AUDIO_MARKER = re.compile(r"\[(?:语音已生成|语音)\]\s*(\S+)")
+_AUDIO_META = re.compile(r"^\[语音参数\]\s*(\{.*\})\s*$", re.M)
+
+
+def _media_meta(pattern: re.Pattern, text: str) -> Optional[dict]:
+    match = pattern.search(text or "")
+    if not match:
+        return None
+    try:
+        data = json.loads(match.group(1))
+        return data if isinstance(data, dict) else None
+    except ValueError:
+        return None
+
+
+@router.get("/my/media")
+def list_my_media(
+    request: Request,
+    kind: str = "",
+    limit: int = 300,
+    sessions: int = 200,
+):
+    """当前用户的媒体库：扫描最近会话里生图/TTS 标记，返回图片与语音条目。
+
+    上传的图片原件只存在客户端 IndexedDB，由前端单独汇总；这里只负责
+    服务端产出的富媒体，避免把大段 base64 放进会话文档。
+    """
+    sc = request.app.state.flyai.user(request)
+    want = (kind or "").strip().lower()
+    cap = max(1, min(1000, int(limit or 300)))
+    scan = max(1, min(1000, int(sessions or 200)))
+    items: List[dict] = []
+    for summary in sc.store.list()[:scan]:
+        sid = getattr(summary, "id", "")
+        if not sid:
+            continue
+        session = sc.store.get(sid)
+        if session is None:
+            continue
+        threads = list(getattr(session, "threads", None) or [])
+        if not threads:
+            threads = [None]
+        for thread in threads:
+            messages = (
+                thread.messages if thread is not None else (session.messages or [])
+            )
+            for message in messages or []:
+                if getattr(message, "tombstone", None) or getattr(message, "hidden", False):
+                    continue
+                content = message.content or ""
+                if want in ("", "image") and "[图片" in content:
+                    meta = _media_meta(_IMAGE_META, content)
+                    for index, match in enumerate(_IMAGE_MARKER.finditer(content)):
+                        items.append({
+                            "id": "%s:%s:img:%d" % (sid, message.id, index),
+                            "kind": "image",
+                            "url": match.group(1),
+                            "meta": meta,
+                            "session_id": sid,
+                            "session_title": session.title,
+                            "thread_id": getattr(thread, "id", "") if thread else "",
+                            "message_id": message.id,
+                            "updated_at": session.updated_at,
+                        })
+                if want in ("", "audio") and "[语音" in content:
+                    meta = _media_meta(_AUDIO_META, content)
+                    for index, match in enumerate(_AUDIO_MARKER.finditer(content)):
+                        items.append({
+                            "id": "%s:%s:aud:%d" % (sid, message.id, index),
+                            "kind": "audio",
+                            "url": match.group(1),
+                            "meta": meta,
+                            "session_id": sid,
+                            "session_title": session.title,
+                            "thread_id": getattr(thread, "id", "") if thread else "",
+                            "message_id": message.id,
+                            "updated_at": session.updated_at,
+                        })
+                if len(items) >= cap * 4:
+                    break
+            if len(items) >= cap * 4:
+                break
+        if len(items) >= cap * 4:
+            break
+    items.sort(key=lambda item: item.get("updated_at") or "", reverse=True)
+    return {"items": items[:cap], "total": len(items)}
 
 
 def _session_dict(s, with_messages: bool = False, lore=None,

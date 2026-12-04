@@ -32,6 +32,7 @@ import { UpdateDialog } from '../components/update/UpdateDialog.js'
 import { AnnouncementDialog } from '../components/base/AnnouncementDialog.js'
 import { SettingsDialog } from '../components/settings/SettingsDialog.js'
 import { LoreDialog } from '../components/lore/LoreDialog.js'
+import { MediaLibrary } from '../components/media/MediaLibrary.js'
 import { NewRoomDialog } from '../components/room/NewRoomDialog.js'
 import { Toast } from '../components/base/Toast.js'
 import { showToast } from '../components/base/toastState.js'
@@ -244,6 +245,7 @@ export const App = () => {
       </div>
       <SettingsDialog />
       <LoreDialog />
+      <MediaLibrary />
       <NewRoomDialog />
       <UpdateDialog />
       {updateDialogOpen ? null : <AnnouncementDialog />}
