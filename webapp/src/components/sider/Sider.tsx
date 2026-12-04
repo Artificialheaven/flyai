@@ -40,6 +40,7 @@ import {
   siderMaskClickable,
   useMobileSider,
 } from './mobileSiderState.js'
+import { openDragThreshold } from './swipeGesture.js'
 import { hapticImpact, hapticTap } from '../../services/haptics.js'
 import { BrandWordmark } from './BrandWordmark.js'
 import { SessionItem } from './SessionItem.js'
@@ -447,6 +448,9 @@ const CLOSE_START = 8
 
 type CloseDrag = {
   startX: number
+  lastX: number
+  lastTime: number
+  velocityX: number
   offset: number
   active: boolean
   haptic: boolean
@@ -461,7 +465,7 @@ export const MobileSider = () => {
   const dragging = useMobileSider((state) => state.dragging)
   const offset = useMobileSider((state) => state.offset)
   const [mounted, setMounted] = useState(open)
-  // visible 控制目标位置：挂载后下一帧再置 true，入场才有过渡动画
+  // visible 控制“点击展开”的入场下一帧过渡；收起时立即切回 false 避免反跳
   const [visible, setVisible] = useState(false)
   const closeDrag = useRef<CloseDrag | null>(null)
 
@@ -488,7 +492,8 @@ export const MobileSider = () => {
   }
 
   const width = mobileSiderWidth()
-  const progress = dragging ? Math.max(0, Math.min(1, 1 + offset / width)) : visible ? 1 : 0
+  const shown = dragging || (open && visible)
+  const progress = dragging ? Math.max(0, Math.min(1, 1 + offset / width)) : shown ? 1 : 0
 
   const onTouchStart = (event: ReactTouchEvent<HTMLDivElement>) => {
     // 会话项自己处理左滑快捷操作；输入框/按钮上的横向拖动也不抢
@@ -501,7 +506,15 @@ export const MobileSider = () => {
     }
     closeDrag.current =
       event.touches.length === 1
-        ? { startX: event.touches[0].clientX, offset: 0, active: false, haptic: false }
+        ? {
+            startX: event.touches[0].clientX,
+            lastX: event.touches[0].clientX,
+            lastTime: performance.now(),
+            velocityX: 0,
+            offset: 0,
+            active: false,
+            haptic: false,
+          }
         : null
   }
 
@@ -510,16 +523,25 @@ export const MobileSider = () => {
     if (!drag || event.touches.length !== 1) {
       return
     }
-    const dx = event.touches[0].clientX - drag.startX
+    const clientX = event.touches[0].clientX
+    const now = performance.now()
+    const dx = clientX - drag.startX
     if (!drag.active) {
       if (dx > -CLOSE_START) {
         return
       }
       drag.active = true
     }
+    const dt = now - drag.lastTime
+    if (dt > 0) {
+      const instant = (clientX - drag.lastX) / dt
+      drag.velocityX = drag.velocityX === 0 ? instant : drag.velocityX * 0.4 + instant * 0.6
+      drag.lastX = clientX
+      drag.lastTime = now
+    }
     drag.offset = Math.max(-width, Math.min(0, dx))
     moveMobileSiderDrag(drag.offset)
-    if (!drag.haptic && drag.offset < -width / 2) {
+    if (!drag.haptic && drag.offset <= -openDragThreshold(width)) {
       drag.haptic = true
       hapticTap()
     }
@@ -529,7 +551,8 @@ export const MobileSider = () => {
     const drag = closeDrag.current
     closeDrag.current = null
     if (drag?.active) {
-      endMobileSiderDrag(drag.offset)
+      const recentVelocity = performance.now() - drag.lastTime <= 100 ? drag.velocityX : 0
+      endMobileSiderDrag(drag.offset, recentVelocity, true)
     }
   }
 
@@ -538,7 +561,7 @@ export const MobileSider = () => {
       <div
         className={clsx(
           styles.drawerMask,
-          visible && styles.drawerMaskOpen,
+          shown && styles.drawerMaskOpen,
           dragging && styles.drawerMaskDragging
         )}
         style={dragging ? { opacity: progress } : undefined}
@@ -551,7 +574,7 @@ export const MobileSider = () => {
       <div
         className={clsx(
           styles.drawer,
-          (visible || dragging) && styles.drawerOpen,
+          shown && styles.drawerOpen,
           dragging && styles.drawerDragging
         )}
         style={dragging ? { transform: `translateX(${offset}px)` } : undefined}

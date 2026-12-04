@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { memo, useRef, useState, type TouchEvent as ReactTouchEvent } from 'react'
+import { memo, useEffect, useRef, useState, type TouchEvent as ReactTouchEvent } from 'react'
 import { create } from 'zustand'
 import { translate, useTranslate } from '../../i18n/index.js'
 import {
@@ -25,7 +25,7 @@ import type { SessionSummary } from '../../services/chat/types.js'
 import { IconButton } from '../base/IconButton.js'
 import { Menu } from '../base/Menu.js'
 import { showToast } from '../base/toastState.js'
-import { closeMobileSider } from './mobileSiderState.js'
+import { closeMobileSider, useMobileSider } from './mobileSiderState.js'
 import { hapticTap } from '../../services/haptics.js'
 import styles from './SessionItem.module.css'
 
@@ -36,6 +36,12 @@ const SWIPE_START = 8
 
 /** 同一时间只展开一行快捷操作 */
 const useSwipeRow = create<{ openId: string | null }>(() => ({ openId: null }))
+
+useMobileSider.subscribe((state) => {
+  if (!state.open && !state.dragging && useSwipeRow.getState().openId !== null) {
+    useSwipeRow.setState({ openId: null })
+  }
+})
 
 const runExport = (task: Promise<void>) => {
   void task.catch((error: unknown) => {
@@ -82,11 +88,20 @@ export const SessionItem = memo(function SessionItem({
   const gesture = useRef<{
     startX: number
     startY: number
+    lastX: number
+    lastTime: number
+    velocityX: number
     offset: number
     horizontal: boolean
     haptic: boolean
   } | null>(null)
   const suppressClick = useRef(false)
+
+  useEffect(() => {
+    if (selecting && useSwipeRow.getState().openId === session.id) {
+      useSwipeRow.setState({ openId: null })
+    }
+  }, [selecting, session.id])
 
   const closeActions = () => {
     if (useSwipeRow.getState().openId === session.id) {
@@ -99,9 +114,13 @@ export const SessionItem = memo(function SessionItem({
       gesture.current = null
       return
     }
+    const clientX = event.touches[0].clientX
     gesture.current = {
-      startX: event.touches[0].clientX,
+      startX: clientX,
       startY: event.touches[0].clientY,
+      lastX: clientX,
+      lastTime: performance.now(),
+      velocityX: 0,
       offset: revealed ? -ACTION_WIDTH : 0,
       horizontal: false,
       haptic: false,
@@ -113,7 +132,9 @@ export const SessionItem = memo(function SessionItem({
     if (!drag || event.touches.length !== 1) {
       return
     }
-    const dx = event.touches[0].clientX - drag.startX
+    const clientX = event.touches[0].clientX
+    const now = performance.now()
+    const dx = clientX - drag.startX
     const dy = event.touches[0].clientY - drag.startY
     if (!drag.horizontal) {
       // 纵向滚动优先；横向滑动超过阈值才接管（已展开时右滑可收回）
@@ -126,8 +147,15 @@ export const SessionItem = memo(function SessionItem({
       }
       drag.horizontal = true
     }
+    const dt = now - drag.lastTime
+    if (dt > 0) {
+      const instant = (clientX - drag.lastX) / dt
+      drag.velocityX = drag.velocityX === 0 ? instant : drag.velocityX * 0.4 + instant * 0.6
+      drag.lastX = clientX
+      drag.lastTime = now
+    }
     drag.offset = Math.max(-ACTION_WIDTH, Math.min(0, drag.offset + dx))
-    drag.startX = event.touches[0].clientX
+    drag.startX = clientX
     setDragOffset(drag.offset)
     if (!drag.haptic && drag.offset < -ACTION_WIDTH / 2) {
       drag.haptic = true
@@ -146,7 +174,13 @@ export const SessionItem = memo(function SessionItem({
     window.setTimeout(() => {
       suppressClick.current = false
     }, 400)
-    const open = drag.offset < -ACTION_WIDTH / 2
+    const recentVelocity = performance.now() - drag.lastTime <= 100 ? drag.velocityX : 0
+    const open =
+      recentVelocity <= -0.35
+        ? drag.offset < -20
+        : recentVelocity >= 0.35
+          ? false
+          : drag.offset < -ACTION_WIDTH / 2
     useSwipeRow.setState({ openId: open ? session.id : null })
     if (open) {
       hapticTap()
@@ -183,7 +217,13 @@ export const SessionItem = memo(function SessionItem({
   return (
     <div className={styles.swipeWrap} data-sider-item>
       {selecting ? null : (
-        <div className={styles.swipeActions} aria-hidden={!revealed}>
+        <div
+          className={clsx(
+            styles.swipeActions,
+            (revealed || dragOffset !== null) && styles.swipeActionsVisible
+          )}
+          aria-hidden={!revealed}
+        >
           <button
             type="button"
             className={clsx(styles.swipeAction, styles.swipePin)}

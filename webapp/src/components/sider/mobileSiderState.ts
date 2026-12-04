@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { hapticTap } from '../../services/haptics.js'
+import { shouldOpenSider } from './swipeGesture.js'
 
 /** 抽屉宽度与 Sider.module.css 的 .mobile 保持一致（300px，窄屏至少留 48px） */
 export const mobileSiderWidth = (): number =>
@@ -44,9 +45,9 @@ let maskGuardUntil = 0
 
 export const siderMaskClickable = () => Date.now() >= maskGuardUntil
 
-/** 松手：过半吸附展开，否则收回；拖动方向反过来即抽屉左滑关闭 */
-export const endMobileSiderDrag = (offset: number) => {
-  const open = offset > -mobileSiderWidth() / 2
+/** 松手：快速甩动或达到阈值即吸附展开，否则收回；抽屉左滑关闭共用同一判定 */
+export const endMobileSiderDrag = (offset: number, velocityX = 0, fromOpen = false) => {
+  const open = shouldOpenSider(offset, mobileSiderWidth(), velocityX, fromOpen)
   useMobileSider.setState({ open, dragging: false, offset: 0 })
   if (open) {
     maskGuardUntil = Date.now() + 400

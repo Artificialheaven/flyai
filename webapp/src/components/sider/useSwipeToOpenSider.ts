@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useState } from 'react'
 import { hapticTap } from '../../services/haptics.js'
 import {
   beginMobileSiderDrag,
@@ -7,6 +7,7 @@ import {
   moveMobileSiderDrag,
   useMobileSider,
 } from './mobileSiderState.js'
+import { openDragThreshold } from './swipeGesture.js'
 
 /** 纵向先动这么多像素说明用户在滚动页面，不再进入拖拽 */
 const VERTICAL_SLOP = 12
@@ -17,9 +18,12 @@ const HORIZONTAL_START = 8
 /** 拖动结束后浏览器还可能补发 click，这段时间内拦掉一次，避免误触 */
 const CLICK_SUPPRESS_MS = 400
 
+/** 超过该时间未移动视为停顿，松手速度归零 */
+const VELOCITY_STALE_MS = 100
+
 const SCROLLS_X = /auto|scroll/
 
-/** 从触摸落点向上找，落点在横向可滚动区域（代码块、宽表格）里时交给原元素处理 */
+/** 从触摸落点向上找，落点在确实可向左滚回的横向区域里时交给原元素处理 */
 const startsInHorizontalScroller = (target: EventTarget | null, boundary: Element) => {
   for (
     let node = target instanceof Element ? target : null;
@@ -27,7 +31,11 @@ const startsInHorizontalScroller = (target: EventTarget | null, boundary: Elemen
     node = node.parentElement
   ) {
     const style = getComputedStyle(node)
-    if (SCROLLS_X.test(style.overflowX) && node.scrollWidth > node.clientWidth) {
+    if (
+      SCROLLS_X.test(style.overflowX) &&
+      node.scrollWidth > node.clientWidth + 1 &&
+      node.scrollLeft > 0
+    ) {
       return true
     }
   }
@@ -40,15 +48,14 @@ const startsInEditable = (target: EventTarget | null) =>
   target.closest('input, textarea, select, [contenteditable="true"], [data-swipe-ignore]') !== null
 
 /**
- * 移动端主界面右滑：抽屉跟随手指滑出，过半松手吸附展开，否则回弹收起。
+ * 移动端主界面右滑：抽屉跟随手指滑出，快速甩动或达到阈值松手即自动滑出全部，否则回弹收起。
  *
- * 返回挂到主内容容器上的 ref；抽屉与遮罩上的手势不受影响。
+ * 返回挂到主内容容器上的 callback ref；抽屉与遮罩上的手势不受影响。
  */
 export const useSwipeToOpenSider = (enabled: boolean) => {
-  const ref = useRef<HTMLElement>(null)
+  const [element, setElement] = useState<HTMLElement | null>(null)
 
   useEffect(() => {
-    const element = ref.current
     if (!enabled || !element) {
       return
     }
@@ -57,14 +64,18 @@ export const useSwipeToOpenSider = (enabled: boolean) => {
     let startX = 0
     let startY = 0
     let offset = 0
+    let lastX = 0
+    let lastTime = 0
+    let velocityX = 0
     let tracking = false
     let horizontal = false
-    let crossedHalf = false
+    let crossedThreshold = false
     let suppressClickUntil = 0
 
     const stop = () => {
       tracking = false
       horizontal = false
+      velocityX = 0
     }
 
     const onTouchStart = (event: TouchEvent) => {
@@ -82,8 +93,11 @@ export const useSwipeToOpenSider = (enabled: boolean) => {
       const touch = event.touches[0]
       startX = touch.clientX
       startY = touch.clientY
+      lastX = touch.clientX
+      lastTime = performance.now()
+      velocityX = 0
       offset = -width
-      crossedHalf = false
+      crossedThreshold = false
       tracking = true
     }
 
@@ -96,6 +110,7 @@ export const useSwipeToOpenSider = (enabled: boolean) => {
         return
       }
       const touch = event.touches[0]
+      const now = performance.now()
       const dx = touch.clientX - startX
       const dy = touch.clientY - startY
       if (!horizontal) {
@@ -114,8 +129,15 @@ export const useSwipeToOpenSider = (enabled: boolean) => {
         offset = Math.max(-width, Math.min(0, -width + dx))
         moveMobileSiderDrag(offset)
       }
-      if (!crossedHalf && offset > -width / 2) {
-        crossedHalf = true
+      const dt = now - lastTime
+      if (dt > 0) {
+        const instant = (touch.clientX - lastX) / dt
+        velocityX = velocityX === 0 ? instant : velocityX * 0.4 + instant * 0.6
+        lastX = touch.clientX
+        lastTime = now
+      }
+      if (!crossedThreshold && offset >= -width + openDragThreshold(width)) {
+        crossedThreshold = true
         hapticTap()
       }
       // 进入横向拖拽后阻止页面/列表继续做纵向滚动
@@ -126,7 +148,9 @@ export const useSwipeToOpenSider = (enabled: boolean) => {
 
     const finish = () => {
       if (tracking && horizontal) {
-        endMobileSiderDrag(offset)
+        const recentVelocity =
+          performance.now() - lastTime <= VELOCITY_STALE_MS ? velocityX : 0
+        endMobileSiderDrag(offset, recentVelocity, false)
         suppressClickUntil = Date.now() + CLICK_SUPPRESS_MS
       }
       stop()
@@ -153,7 +177,7 @@ export const useSwipeToOpenSider = (enabled: boolean) => {
       element.removeEventListener('touchcancel', finish)
       element.removeEventListener('click', onClickCapture, true)
     }
-  }, [enabled])
+  }, [enabled, element])
 
-  return ref
+  return setElement
 }
