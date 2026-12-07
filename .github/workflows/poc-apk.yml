@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       version_code:
-        description: "POC versionCode（默认 22）"
+        description: "POC versionCode（默认 23）"
         required: false
-        default: "22"
+        default: "23"
       version_name:
-        description: "POC versionName（默认 1.10.0）"
+        description: "POC versionName（默认 1.11.0）"
         required: false
-        default: "1.10.0"
+        default: "1.11.0"
       overlay_only:
         description: "只生成 overlay + 清单（日常代码更新选 true）；本次含 Android 原生代码，默认 false"
         required: false
@@ -37,11 +37,11 @@ concurrency:
 env:
   # push 到 main 默认只出 overlay（不编译 APK、不发 Release）；手动触发按输入
   OVERLAY_ONLY: ${{ github.event_name != 'workflow_dispatch' && 'true' || inputs.overlay_only }}
-  POC_VERSION_CODE: ${{ inputs.version_code || '22' }}
-  POC_VERSION_NAME: ${{ inputs.version_name || '1.10.0' }}
+  POC_VERSION_CODE: ${{ inputs.version_code || '23' }}
+  POC_VERSION_NAME: ${{ inputs.version_name || '1.11.0' }}
   POC_OVERLAY_VERSION: ${{ github.run_number }}
   # tag 触发时沿用推送的 tag（Release 与之一致）；其余情况按版本+run_number 生成
-  POC_TAG: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) && github.ref_name || format('poc-v{0}-{1}', inputs.version_name || '1.10.0', github.run_number) }}
+  POC_TAG: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) && github.ref_name || format('poc-v{0}-{1}', inputs.version_name || '1.11.0', github.run_number) }}
 
 jobs:
   build:
