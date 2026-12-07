@@ -40,7 +40,8 @@ env:
   POC_VERSION_CODE: ${{ inputs.version_code || '22' }}
   POC_VERSION_NAME: ${{ inputs.version_name || '1.10.0' }}
   POC_OVERLAY_VERSION: ${{ github.run_number }}
-  POC_TAG: ${{ format('poc-v{0}-{1}', inputs.version_name || '1.10.0', github.run_number) }}
+  # tag 触发时沿用推送的 tag（Release 与之一致）；其余情况按版本+run_number 生成
+  POC_TAG: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) && github.ref_name || format('poc-v{0}-{1}', inputs.version_name || '1.10.0', github.run_number) }}
 
 jobs:
   build:
