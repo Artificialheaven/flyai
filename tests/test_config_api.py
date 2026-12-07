@@ -1214,8 +1214,8 @@ def test_discover_saved_provider_models_uses_saved_credentials(tmp_path, monkeyp
 
     calls = []
 
-    async def fake_fetch(kind, base_url, api_key):
-        calls.append((kind, base_url, api_key))
+    async def fake_fetch(kind, base_url, api_key, codex=False):
+        calls.append((kind, base_url, api_key, codex))
         return ["m1", "m2"]
 
     monkeypatch.setattr(routes_config, "_fetch_upstream_models", fake_fetch)
@@ -1224,7 +1224,7 @@ def test_discover_saved_provider_models_uses_saved_credentials(tmp_path, monkeyp
         routes_config.discover_saved_provider_models("deepseek", _req(state))
     )
     assert out == {"models": ["m1", "m2"]}
-    assert calls == [("openai", "https://api.deepseek.com/v1", CHAT_KEY)]
+    assert calls == [("openai", "https://api.deepseek.com/v1", CHAT_KEY, False)]
 
 
 def test_webdav_password_masked_and_credited(tmp_path):

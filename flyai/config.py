@@ -138,6 +138,9 @@ class ProviderConfig(BaseModel):
     # 开关关闭时合并进请求体的参数：部分模型（如火山/DeepSeek 新版）默认思考，
     # 需显式 {"thinking":{"type":"disabled"}} 才关得掉；空则不额外下发
     thinking_off_params: Dict[str, Any] = {}
+    # Codex 伪装：开启后该提供商（同 base_url + Key）下所有模型的请求
+    # 都会带上 Codex CLI 的 User-Agent / originator / version 头。
+    codex_masquerade: bool = False
     # 该模型支持图片输入（视觉/多模态）：开启后前端显示图片上传入口
     vision: bool = False
     # 归属与共享：owner 为归属用户 uid；shared 开启后 min_level 等级以上用户可见可用

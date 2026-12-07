@@ -20,6 +20,15 @@ from ..schemas import Message, ToolCall
 OPENCODE_THINKING_ON_EFFORT = "high"
 OPENCODE_THINKING_OFF_EFFORT = "none"
 
+# Codex CLI 客户端指纹：部分上游（Codex 官方后端及其中转）只放行
+# `originator: codex_cli_rs` 与 Codex CLI 形态的 User-Agent。版本号取
+# 一个近期版本即可，上游一般只校验前缀/来源标识。
+CODEX_CLI_VERSION = "0.162.3"
+CODEX_ORIGINATOR = "codex_cli_rs"
+CODEX_USER_AGENT = (
+    f"codex_cli_rs/{CODEX_CLI_VERSION} (Mac OS 15.6.1; arm64) Apple_Terminal/455.1"
+)
+
 
 def is_opencode_gateway(base_url: str) -> bool:
     """base_url 是否指向 opencode 网关（zen）。"""
@@ -91,6 +100,23 @@ class BaseProvider(ABC):
     def _gateway_headers(self, session_id: str = "") -> Dict[str, str]:
         """按 base_url 判断是否需要网关专属请求头（当前仅 opencode）。"""
         return gateway_headers(self.cfg.base_url, session_id)
+
+    def _codex_headers(self, session_id: str = "") -> Dict[str, str]:
+        """模型所属提供商开启「Codex 伪装」时，返回 Codex CLI 的客户端指纹头。
+
+        仅对 OpenAI 兼容协议生效（Codex 本身走 OpenAI 协议）；Anthropic
+        适配器不需要也不应携带这些头。
+        """
+        if not getattr(self.cfg, "codex_masquerade", False):
+            return {}
+        if getattr(self.cfg, "type", "openai") != "openai":
+            return {}
+        return {
+            "originator": CODEX_ORIGINATOR,
+            "User-Agent": CODEX_USER_AGENT,
+            "version": CODEX_CLI_VERSION,
+            "session_id": session_id or uuid.uuid4().hex,
+        }
 
     async def aclose(self) -> None:
         await self._client.aclose()

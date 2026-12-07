@@ -32,6 +32,8 @@ export type ProviderView = {
   group?: string
   /** 同一提供商（同 base_url + 同 key）的稳定标识，仅管理端下发 */
   provider_key?: string
+  /** 该提供商是否开启 Codex 伪装（同提供商所有模型共享） */
+  codex_masquerade?: boolean
   type?: string
   base_url?: string
   api_key?: string
@@ -324,6 +326,7 @@ export type ProviderPayload = {
   model?: string
   /** 分组：留空=未分组；编辑时 undefined 保持原值 */
   group?: string
+  codex_masquerade?: boolean
   params?: Record<string, unknown>
   thinking_params?: Record<string, unknown>
   thinking_off_params?: Record<string, unknown>
@@ -481,6 +484,15 @@ export const deleteWebDavBackup = (name: string): Promise<{ ok: boolean }> =>
 export const getWebDavPending = (): Promise<{
   pending: { name?: string; staged_at?: string; files?: number; bytes?: number } | null
 }> => request('/api/webdav/pending')
+
+export const setProviderCodexMasquerade = (
+  id: string,
+  enabled: boolean
+): Promise<{ ok: boolean; enabled: boolean; updated: number }> =>
+  request(`/api/models/providers/${encodeURIComponent(id)}/codex-masquerade`, {
+    method: 'POST',
+    body: JSON.stringify({ enabled }),
+  })
 
 export const createProvider = (payload: ProviderPayload): Promise<ProviderView> =>
   request<ProviderView>('/api/models/providers', {

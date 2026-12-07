@@ -75,6 +75,8 @@ class ProviderPayload(BaseModel):
     model: str = ""
     # 分组（空串=未分组）；None=不传（保留原值）
     group: Optional[str] = None
+    # Codex 伪装；None=新建时继承同提供商、更新时保留原值
+    codex_masquerade: Optional[bool] = None
     params: dict = {}
     # 深度思考开关开启时合并的请求参数；None=不传（保留原值）
     thinking_params: Optional[dict] = None
@@ -971,6 +973,12 @@ def create_provider_model(payload: ProviderPayload, request: Request):
         )
     if _find_provider(state.config, mid) is not None:
         raise HTTPException(400, "模型 ID 已存在")
+    inherited_codex = any(
+        p.base_url.strip() == payload.base_url.strip()
+        and p.api_key == payload.api_key
+        and p.codex_masquerade
+        for p in state.config.providers
+    )
     item = ProviderConfig(
         id=mid,
         type=payload.type,
@@ -978,6 +986,11 @@ def create_provider_model(payload: ProviderPayload, request: Request):
         api_key=payload.api_key,
         model=payload.model,
         group=payload.group or "",
+        codex_masquerade=(
+            payload.codex_masquerade
+            if payload.codex_masquerade is not None
+            else inherited_codex
+        ),
         params=payload.params or {},
         thinking_params=payload.thinking_params or {},
         thinking_off_params=payload.thinking_off_params or {},
@@ -993,7 +1006,9 @@ def create_provider_model(payload: ProviderPayload, request: Request):
     return _masked_provider(item)
 
 
-async def _fetch_upstream_models(kind: str, base_url: str, api_key: str) -> list:
+async def _fetch_upstream_models(
+    kind: str, base_url: str, api_key: str, codex: bool = False
+) -> list:
     """按上游协议拉取 /models 列表；临时凭据与已保存提供商共用。"""
     base = (base_url or "").strip().rstrip("/")
     api_key = (api_key or "").strip()
@@ -1009,6 +1024,20 @@ async def _fetch_upstream_models(kind: str, base_url: str, api_key: str) -> list
         headers = {}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
+        if codex:
+            from ..providers.base import (
+                CODEX_CLI_VERSION,
+                CODEX_ORIGINATOR,
+                CODEX_USER_AGENT,
+            )
+
+            headers.update(
+                {
+                    "originator": CODEX_ORIGINATOR,
+                    "User-Agent": CODEX_USER_AGENT,
+                    "version": CODEX_CLI_VERSION,
+                }
+            )
     try:
         async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
             resp = await client.get(url, headers=headers)
@@ -1049,7 +1078,9 @@ async def discover_saved_provider_models(mid: str, request: Request):
     _require_admin(request)
     state = request.app.state.flyai
     item = _require_item(_find_provider(state.config, mid))
-    models = await _fetch_upstream_models(item.type, item.base_url, item.api_key)
+    models = await _fetch_upstream_models(
+        item.type, item.base_url, item.api_key, codex=item.codex_masquerade
+    )
     return {"models": models}
 
 
@@ -1128,6 +1159,11 @@ def update_provider_model(mid: str, payload: ProviderPayload, request: Request):
         "api_key": _credit_key(payload.api_key, item.api_key),
         "model": payload.model if payload.model else item.model,
         "group": payload.group if payload.group is not None else item.group,
+        "codex_masquerade": (
+            payload.codex_masquerade
+            if payload.codex_masquerade is not None
+            else item.codex_masquerade
+        ),
         "params": payload.params or item.params,
         "thinking_params": payload.thinking_params or item.thinking_params,
         "thinking_off_params": payload.thinking_off_params or item.thinking_off_params,
@@ -1153,6 +1189,33 @@ def delete_provider_model(mid: str, request: Request):
     state.config.providers.remove(item)
     _persist(state)
     return {"ok": True}
+
+
+class CodexMasqueradePayload(BaseModel):
+    enabled: bool = True
+
+
+@router.post("/models/providers/{mid}/codex-masquerade")
+def set_provider_codex_masquerade(
+    mid: str, payload: CodexMasqueradePayload, request: Request
+):
+    """按提供商（同 base_url + Key）整体开关 Codex 伪装。
+
+    开关落在该组内每个模型上，保证「启用后该供应商下所有模型」都生效。
+    """
+    _require_admin(request)
+    state = request.app.state.flyai
+    item = _require_item(_find_provider(state.config, mid))
+    key = _provider_key(item)
+    enabled = bool(payload.enabled)
+    updated = 0
+    for p in state.config.providers:
+        if _provider_key(p) != key:
+            continue
+        p.codex_masquerade = enabled
+        updated += 1
+    _persist(state)
+    return {"ok": True, "enabled": enabled, "updated": updated}
 
 
 @router.post("/models/providers/{mid}/share")

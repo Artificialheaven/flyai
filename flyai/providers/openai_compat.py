@@ -181,6 +181,7 @@ class OpenAICompatProvider(BaseProvider):
         if (self.cfg.api_key or "").strip():
             headers["Authorization"] = f"Bearer {self.cfg.api_key}"
         headers.update(self._gateway_headers(session_id))
+        headers.update(self._codex_headers(session_id))
 
         # stream_options 拿 token 用量；个别兼容厂商不认该字段（400），去掉重试一次
         try:

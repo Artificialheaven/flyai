@@ -12,6 +12,7 @@ import {
   discoverProviderModels,
   discoverSavedProviderModels,
   getConfig,
+  setProviderCodexMasquerade,
   shareImageModel,
   shareProvider,
   testProvider,
@@ -242,6 +243,25 @@ export const ModelsPanel = () => {
     }
   }, [activeImageModelId, imageModels])
 
+  const toggleCodex = async (group: { key: string; models: ProviderView[] }) => {
+    const first = group.models[0]
+    if (!first) {
+      return
+    }
+    const enabled = !first.codex_masquerade
+    setBusyId(group.key)
+    setError('')
+    try {
+      await setProviderCodexMasquerade(first.id, enabled)
+      showToast({ key: enabled ? 'modelsCodexOn' : 'modelsCodexOff' })
+      await load()
+    } catch (err) {
+      setError(t('adminSaveFailed', { message: errorText(err) }))
+    } finally {
+      setBusyId('')
+    }
+  }
+
   const renderProviderItem = (provider: ProviderView) => {
     const active = provider.id === activeProviderId
     const global = !activeProviderId && provider.id === globalActive
@@ -254,6 +274,11 @@ export const ModelsPanel = () => {
           <div className={styles.itemName}>
             <span>{provider.id}</span>
             {provider.group ? <span className={styles.badge}>{provider.group}</span> : null}
+            {provider.codex_masquerade ? (
+              <span className={clsx(styles.badge, styles.badgeBrand)}>
+                {t('modelsCodexBadge')}
+              </span>
+            ) : null}
             {active ? (
               <span className={clsx(styles.badge, styles.badgeBrand)}>{t('adminActive')}</span>
             ) : global ? (
@@ -472,6 +497,16 @@ export const ModelsPanel = () => {
                       </span>
                       <span className={styles.chevron}>{open ? '▾' : '▸'}</span>
                     </button>
+                    <Button
+                      size="s"
+                      variant={group.models[0]?.codex_masquerade ? 'primary' : 'outlined'}
+                      className={styles.providerRefresh}
+                      disabled={busyId === group.key || group.models.length === 0}
+                      title={t('modelsCodexHint')}
+                      onClick={() => void toggleCodex(group)}
+                    >
+                      {t('modelsCodexToggle')}
+                    </Button>
                     <Button
                       size="s"
                       variant="outlined"
