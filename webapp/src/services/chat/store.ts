@@ -5,6 +5,7 @@ import type { ChatModel } from '../api/types.js'
 import { useUploads } from '../attachments.js'
 import { showToast } from '../../components/base/toastState.js'
 import { useContextWarning } from './contextWarning.js'
+import { RevealPacer } from './reveal.js'
 import { translate } from '../../i18n/index.js'
 import { useSettings } from '../settings.js'
 import { useAuth } from '../flyai/auth.js'
@@ -2086,7 +2087,11 @@ const streamReply = async (
   let reply = initialReply
   /** 群聊里是否已收到过本轮的发言者标记；第二位发言者起按新消息切分 */
   let speakerSeen = false
-  let frame = 0
+  /** 平滑显示的帧调度：文字先入队，再按节奏释出 */
+  let reveal: RevealPacer | null = null
+  let pumpFrame = 0
+  let pumpLast = 0
+  let drainWaiters: Array<() => void> = []
   /** 后台运行号：来自 POST 响应头或续读地址 */
   let runId = request.resume?.runId ?? null
   /** 已消费到的最后一个事件序号，续读时的 after 锚点 */
@@ -2107,8 +2112,13 @@ const streamReply = async (
 
   set((state) => ({ streaming: { ...state.streaming, [sessionId]: controller } }))
   const flush = () => {
-    cancelAnimationFrame(frame)
-    frame = 0
+    if (reveal?.busy) {
+      reveal.flushAll()
+    }
+    if (!reveal?.busy) {
+      // 页面隐藏时浏览器可能不再给动画帧，收尾等待者要在这里放行
+      settleDrainWaiters()
+    }
     updateReply(sessionId, reply)
   }
   streamFlushes.set(sessionId, flush)
@@ -2289,8 +2299,87 @@ const streamReply = async (
     }
   }
 
+  /** 文本节流器：按字素边界把增量交回 applyEvent，避免切坏 emoji */
+  const pacer = () => {
+    if (!reveal) {
+      reveal = new RevealPacer({
+        onApply: (kind, text) => {
+          applyEvent(
+            kind === 'thinking'
+              ? { type: 'thinking_delta', text }
+              : { type: 'content_delta', text }
+          )
+        },
+      })
+    }
+    return reveal
+  }
+
+  const activeReveal = (): RevealPacer | null => reveal
+
+  function settleDrainWaiters() {
+    for (const resolve of drainWaiters.splice(0)) {
+      resolve()
+    }
+  }
+
+  /** 每帧释出一小段文字；只有流式消息会重绘 */
+  const pump = (timestamp: number) => {
+    pumpFrame = 0
+    if (!alive()) {
+      settleDrainWaiters()
+      return
+    }
+    const delta = pumpLast > 0 ? Math.max(0, (timestamp - pumpLast) / 1000) : 1 / 60
+    pumpLast = timestamp
+    if (pacer().tick(delta)) {
+      updateReply(sessionId, reply)
+    }
+    if (!pacer().busy) {
+      pumpLast = 0
+      settleDrainWaiters()
+      return
+    }
+    if (appHidden()) {
+      // 后台浏览器会暂停动画帧：直接放完，回到前台时已是全文
+      pacer().flushAll()
+      updateReply(sessionId, reply)
+      pumpLast = 0
+      settleDrainWaiters()
+      return
+    }
+    pumpFrame = requestAnimationFrame(pump)
+  }
+
+  const schedulePump = () => {
+    if (pumpFrame) {
+      return
+    }
+    if (!pacer().busy) {
+      return
+    }
+    if (appHidden()) {
+      pacer().flushAll()
+      updateReply(sessionId, reply)
+      settleDrainWaiters()
+      return
+    }
+    pumpLast = 0
+    pumpFrame = requestAnimationFrame(pump)
+  }
+
+  const whenDrained = (): Promise<void> => {
+    if (!pacer().busy) {
+      return Promise.resolve()
+    }
+    return new Promise<void>((resolve) => {
+      drainWaiters.push(resolve)
+    })
+  }
+
   /** 消费一条 SSE 响应直到终态；中途断流则正常返回，由调用方决定续读 */
   const consume = async (response: Response) => {
+    let terminalEvent: ChatStreamEvent | null = null
     for await (const chatFrame of readChatFrames(response, controller.signal)) {
       if (!alive()) {
         return
@@ -2299,15 +2388,45 @@ const streamReply = async (
         seq = chatFrame.seq
         scheduleMarker()
       }
-      applyEvent(chatFrame.event)
-      if (appHidden()) {
-        flush()
-      } else if (frame === 0) {
-        frame = requestAnimationFrame(flush)
+      const event = chatFrame.event
+      if (event.type === 'content_delta' || event.type === 'thinking_delta') {
+        pacer().push(event.type === 'thinking_delta' ? 'thinking' : 'text', event.text)
+        schedulePump()
+        if (!pacer().busy) {
+          flush()
+        }
+        continue
       }
+      // 终态帧要等文字放完再落地，否则正文还在“打字”时状态已经收尾
+      if (event.type === 'done' && event.terminal !== false) {
+        terminalEvent = event
+        break
+      }
+      if (event.type === 'error' && event.fatal) {
+        terminalEvent = event
+        break
+      }
+      // 结构事件（工具/替换/提醒）按顺序立即落地：先把前面的文字补完
+      pacer().flushAll()
+      applyEvent(event)
+      flush()
       if (terminal) {
         return
       }
+    }
+    if (terminalEvent) {
+      pacer().startDrain()
+      if (appHidden()) {
+        pacer().flushAll()
+      } else {
+        schedulePump()
+      }
+      await whenDrained()
+      if (!alive()) {
+        return
+      }
+      applyEvent(terminalEvent)
+      flush()
     }
   }
 
@@ -2524,7 +2643,16 @@ const streamReply = async (
     }
   } finally {
     streamFlushes.delete(sessionId)
-    cancelAnimationFrame(frame)
+    if (pumpFrame) {
+      cancelAnimationFrame(pumpFrame)
+      pumpFrame = 0
+    }
+    // 收尾前把已收到的文字放完，避免“状态已结束、字还没出来”
+    const pendingReveal = activeReveal()
+    if (pendingReveal?.busy) {
+      pendingReveal.flushAll()
+    }
+    settleDrainWaiters()
     if (markerTimer) {
       window.clearTimeout(markerTimer)
       markerTimer = 0
