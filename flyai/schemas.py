@@ -67,6 +67,10 @@ class Message:
     thinking_blocks: Optional[List[Dict[str, Any]]] = None
     # 本轮思考总用时（秒）：历史回读据此展示「已思考（用时 N 秒）」；旧数据为 None
     thinking_secs: Optional[float] = None
+    # 这条 assistant 消息对应那次模型调用的输出 Token 与生成耗时（秒）。
+    # 前端据此显示 tok/s；旧数据/未上报用量的厂商为 None（不显示）。
+    output_tokens: Optional[int] = None
+    gen_secs: Optional[float] = None
     # assistant 消息的工具调用列表
     tool_calls: Optional[List[ToolCall]] = None
     # role=tool 时对应的调用 id
@@ -122,6 +126,8 @@ class Message:
             "thinking": self.thinking,
             "thinking_blocks": self.thinking_blocks,
             "thinking_secs": self.thinking_secs,
+            "output_tokens": self.output_tokens,
+            "gen_secs": self.gen_secs,
             "tool_calls": [c.to_dict() for c in self.tool_calls] if self.tool_calls else None,
             "tool_call_id": self.tool_call_id,
             "name": self.name,
@@ -151,6 +157,8 @@ class Message:
             thinking=data.get("thinking"),
             thinking_blocks=data.get("thinking_blocks"),
             thinking_secs=data.get("thinking_secs"),
+            output_tokens=data.get("output_tokens"),
+            gen_secs=data.get("gen_secs"),
             tool_calls=[ToolCall.from_dict(c) for c in calls] if calls else None,
             tool_call_id=data.get("tool_call_id"),
             name=data.get("name"),

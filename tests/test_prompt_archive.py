@@ -3,7 +3,12 @@
 import json
 import sqlite3
 
-from flyai.prompt_archive import append_call, delete_session, load_turn
+from flyai.prompt_archive import (
+    append_call,
+    delete_session,
+    delete_turn,
+    load_turn,
+)
 from flyai.schemas import Message
 
 
@@ -50,6 +55,14 @@ def test_long_content_truncated(tmp_path):
     content = data["calls"][0]["messages"][0]["content"]
     assert len(content) < 250_000
     assert "已截断" in content
+
+
+def test_delete_turn(tmp_path):
+    append_call(tmp_path, "admin", "s1", "u1", "main", [Message(role="user", content="a")], [], {})
+    append_call(tmp_path, "admin", "s1", "u2", "main", [Message(role="user", content="b")], [], {})
+    delete_turn(tmp_path, "admin", "s1", "u1")
+    assert load_turn(tmp_path, "admin", "s1", "u1") is None
+    assert load_turn(tmp_path, "admin", "s1", "u2") is not None
 
 
 def test_delete_session(tmp_path):

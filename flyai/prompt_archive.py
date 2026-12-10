@@ -175,6 +175,20 @@ def load_turn(
         return None
 
 
+def delete_turn(
+    data_dir: Optional[Path], uid: str, session_id: str, message_id: str
+) -> None:
+    """删掉某一轮的归档（如主动消息静默轮，通知被撤下后归档也无人可看）。"""
+    if not data_dir or not uid or not session_id or not message_id:
+        return
+    try:
+        check_safe_name(message_id, "消息 id")
+        table = _table(_db_path(data_dir, uid))
+        table.delete(_row_key(session_id, message_id))
+    except Exception:
+        logger.warning("清理提示词归档失败：%s/%s", session_id, message_id, exc_info=True)
+
+
 def delete_session(data_dir: Optional[Path], uid: str, session_id: str) -> None:
     if not data_dir or not uid or not session_id:
         return

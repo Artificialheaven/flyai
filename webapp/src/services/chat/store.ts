@@ -581,6 +581,13 @@ const mapMessage = (
         : {}),
       // 自动回忆挂在本次发言的回复上，重画/刷新后保持同样的折叠组
       recall: source.recall?.length ? toRecallItems(source.recall) : undefined,
+      // tok/s：后端按每条 assistant 消息记录该次调用的输出量与耗时
+      ...(typeof source.output_tokens === 'number' && source.output_tokens > 0
+        ? { outputTokens: source.output_tokens }
+        : {}),
+      ...(typeof source.gen_secs === 'number' && source.gen_secs > 0
+        ? { genSecs: source.gen_secs }
+        : {}),
       // 后端支持续写：历史消息同样可作为前缀，能力限制交给 canContinueReply
       prefix: true,
       status: 'done',
@@ -605,10 +612,15 @@ const mergeAssistantRounds = (
   next: AssistantMessage
 ): AssistantMessage => {
   const recall = [...(base.recall ?? []), ...(next.recall ?? [])]
+  // 工具轮会被合并进同一个气泡：速度按整轮累加后取平均，而不是只看最后一轮
+  const outputTokens = (base.outputTokens ?? 0) + (next.outputTokens ?? 0)
+  const genSecs = (base.genSecs ?? 0) + (next.genSecs ?? 0)
   return {
     ...base,
     thinking: base.thinking || next.thinking,
     blocks: [...base.blocks, ...next.blocks],
+    ...(outputTokens > 0 ? { outputTokens } : {}),
+    ...(genSecs > 0 ? { genSecs } : {}),
     // 合并后的气泡代表整轮：状态快照取最新一轮（后续轮次的变量更新已包含前文）
     ...(next.statData ? { statData: next.statData } : {}),
     ...(recall.length > 0 ? { recall } : {}),
@@ -2289,6 +2301,14 @@ const streamReply = async (
         break
       case 'done':
         reply = { ...reply, usage: toFlyUsage(event.usage) ?? reply.usage }
+        // 续写会复用同一个回复对象：两次 done 的速度数据累加
+        if (event.genTokens && event.genSecs) {
+          reply = {
+            ...reply,
+            outputTokens: (reply.outputTokens ?? 0) + event.genTokens,
+            genSecs: (reply.genSecs ?? 0) + event.genSecs,
+          }
+        }
         if (event.terminal) {
           terminal = true
         }

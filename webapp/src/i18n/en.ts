@@ -112,7 +112,12 @@ export const en = {
   regenerate: 'Regenerate',
   viewPrompt: 'View prompt',
   promptDialogTitle: 'Actual prompt',
-  promptDialogEmpty: 'No prompt record for this message (older history is not backfilled).',
+  promptDialogEmpty:
+    'No prompt record for this message (greetings and other non-model content, or history from before this feature, are not backfilled).',
+  promptDialogLoading: 'Loading prompt…',
+  promptDialogFailed: 'Failed to load the prompt. Try again later.',
+  messageSpeed: 'Output {speed} tok/s',
+  messageSpeedHint: '{tokens} output tokens in {secs}s',
   continueGenerating: 'Continue',
   changeApiKey: 'Change API Key',
   topUp: 'Top up',

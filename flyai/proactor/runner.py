@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from ..agent.loop import PLAIN_SYSTEM_PROMPT
 from .. import feature_prefs
@@ -36,19 +36,30 @@ HISTORY_TAIL = 10
 
 async def _complete_capped(provider, messages: List[Message],
                            system_prompt: str, max_tokens: int,
-                           session_id: str = "") -> str:
+                           session_id: str = "",
+                           capture: Optional[Any] = None) -> Tuple[str, int, float]:
     request_messages: List[Message] = []
     if system_prompt:
         request_messages.append(Message(role="system", content=system_prompt))
     request_messages.extend(messages)
+    # 主动消息同样归档，否则「查看提示词」对后台产出的回复永远 404
+    if capture is not None:
+        try:
+            capture(request_messages)
+        except Exception:
+            logger.exception("主动消息提示词归档失败 sid=%s", session_id)
     parts: List[str] = []
+    out_tokens = 0
+    started = time.perf_counter()
     async for ev in provider.stream_chat(
         request_messages, tool_specs=[], max_tokens=max_tokens,
         session_id=session_id,
     ):
         if ev.type == StreamEventType.CONTENT_DELTA and ev.text:
             parts.append(ev.text)
-    return "".join(parts)
+        elif ev.type == StreamEventType.USAGE and ev.usage:
+            out_tokens += int(ev.usage.get("completion_tokens") or 0)
+    return "".join(parts), out_tokens, time.perf_counter() - started
 
 
 def _build_scope(state, uid: str) -> Optional[UserScope]:
@@ -154,20 +165,38 @@ async def fire(state, uid: str, session_id: str, *, kind: str, brief: str,
                 "character_id": speaker.character_id,
                 "background": kind,
             })
-            text = await _complete_capped(
-                provider, messages, system_prompt, int(max_tokens),
-                session_id=session.id,
+            budget = int(max_tokens)
+
+            def _capture(request_messages: List[Message]) -> None:
+                from ..prompt_archive import append_call
+
+                append_call(
+                    getattr(state, "data_dir", None), uid, session_id,
+                    notice.id, "background:" + kind,
+                    request_messages, [], {"max_tokens": budget},
+                )
+
+            text, out_tokens, gen_secs = await _complete_capped(
+                provider, messages, system_prompt, budget,
+                session_id=session.id, capture=_capture,
             )
             text = (text or "").strip()
             silent = allow_silent and text.startswith(SILENT_MARKER)
             if silent:
-                # 静默轮：撤下隐藏通知，不留 assistant 历史
+                # 静默轮：撤下隐藏通知，不留 assistant 历史；归档随之清理
                 thread.messages.pop()
+                from ..prompt_archive import delete_turn
+
+                delete_turn(
+                    getattr(state, "data_dir", None), uid, session_id, notice.id
+                )
             else:
                 await run.emit("content_delta", {"text": text})
                 thread.messages.append(Message(
                     role="assistant", content=text, actor_id=speaker.id,
                     character_id=speaker.character_id or "",
+                    output_tokens=out_tokens or None,
+                    gen_secs=round(gen_secs, 4) or None,
                 ))
             sc.store.save(session)
             await run.emit("done", {

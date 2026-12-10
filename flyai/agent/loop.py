@@ -423,6 +423,10 @@ async def run_agent_loop(
     usage_in = 0
     usage_out = 0
     usage_hit = 0  # 其中缓存命中的输入 token（按 token 计费时单独定价）
+    # 仅用于「输出速度」展示：主对话各次调用的输出 token 与流式耗时。
+    # 不混入强制汇报等辅助调用，避免速度被拉低。
+    gen_tokens = 0
+    gen_secs = 0.0
 
     web_limit = int(web_max_iterations or settings.max_iterations)
     # 两套独立计数：非联网轮 / 联网轮（一轮混合两类调用则两边各记一次）
@@ -607,6 +611,7 @@ async def run_agent_loop(
                 yield ("done", {
                     "reason": loop_ctx.stop_status, "iterations": iteration,
                     "usage": _usage_payload(usage_in, usage_out, usage_hit),
+                    **_gen_payload(gen_tokens, gen_secs),
                 })
                 return
             if interrupt_hub is not None:
@@ -701,6 +706,9 @@ async def run_agent_loop(
                     })
                 except Exception:
                     pass
+            # 单次调用计时：tok/s = 该次输出 token / 流式耗时（含首字延迟）
+            call_started = time.perf_counter()
+            call_out = 0
             try:
                 async for ev in provider.stream_chat(
                     request_messages, tool_specs,
@@ -734,9 +742,13 @@ async def run_agent_loop(
                         usage_in += int(ev.usage.get("prompt_tokens") or 0)
                         usage_out += int(ev.usage.get("completion_tokens") or 0)
                         usage_hit += int(ev.usage.get("cached_tokens") or 0)
+                        call_out += int(ev.usage.get("completion_tokens") or 0)
                 if think_since is not None:
                     think_secs += time.monotonic() - think_since
                     think_since = None
+                call_secs = time.perf_counter() - call_started
+                gen_tokens += call_out
+                gen_secs += call_secs
                 break
             except (asyncio.CancelledError, GeneratorExit):
                 # 用户点停止：把已经流式产出的半截回复补进历史（drive finally 会保存），
@@ -755,6 +767,8 @@ async def run_agent_loop(
                                 thinking=partial_think or None,
                                 thinking_blocks=thinking_blocks,
                                 thinking_secs=round(think_secs, 1) or None,
+                                output_tokens=call_out or None,
+                                gen_secs=round(time.perf_counter() - call_started, 4) or None,
                                 tool_calls=calls,
                             ),
                             actor,
@@ -788,6 +802,8 @@ async def run_agent_loop(
             # Anthropic signature 块：仅在确实开了思考时存在；后续工具轮原样回放
             thinking_blocks=thinking_blocks,
             thinking_secs=round(think_secs, 1) or None,
+            output_tokens=call_out or None,
+            gen_secs=round(call_secs, 4) or None,
             tool_calls=calls,
         )
         history.append(_tag_actor(assistant, actor))
@@ -795,7 +811,8 @@ async def run_agent_loop(
         if not calls:
             if loop_ctx is None:
                 yield ("done", {"reason": "stop", "iterations": iteration,
-                                "usage": _usage_payload(usage_in, usage_out, usage_hit)})
+                                "usage": _usage_payload(usage_in, usage_out, usage_hit),
+                                **_gen_payload(gen_tokens, gen_secs)})
                 return
             # P2 长跑：无工具轮计入空转，连续达阈值才判定任务结束；
             # 未达阈值则下一轮带空转引导继续（最终回复已在 history 中）
@@ -807,6 +824,7 @@ async def run_agent_loop(
                     "idle_turns": loop_ctx.idle_turns,
                     "finish_text": _IDLE_FINISH_TEXT,
                     "usage": _usage_payload(usage_in, usage_out, usage_hit),
+                    **_gen_payload(gen_tokens, gen_secs),
                 })
                 return
             idle_nudge_next = True
@@ -848,7 +866,8 @@ async def run_agent_loop(
                     actor))
             yield ("error", {"message": cap_message, "fatal": False})
             yield ("done", {"reason": cap_reason, "iterations": iteration,
-                            "usage": _usage_payload(usage_in, usage_out, usage_hit)})
+                            "usage": _usage_payload(usage_in, usage_out, usage_hit),
+                            **_gen_payload(gen_tokens, gen_secs)})
             return
 
         # 有工具调用：逐个串行执行，结果回灌历史后继续下一轮
@@ -937,6 +956,7 @@ async def run_agent_loop(
                 yield ("done", {
                     "reason": "loop_finish", "iterations": iteration,
                     "usage": _usage_payload(usage_in, usage_out, usage_hit),
+                    **_gen_payload(gen_tokens, gen_secs),
                 })
                 return
 
@@ -948,3 +968,13 @@ def _usage_payload(usage_in: int, usage_out: int, usage_hit: int = 0) -> Dict[st
         "total_tokens": usage_in + usage_out,
         "cached_tokens": usage_hit,
     }
+
+
+def _gen_payload(tokens: int, secs: float) -> Dict[str, Any]:
+    """输出速度展示用：主对话调用的输出 token 与流式总耗时（秒）。
+
+    厂商未上报用量或调用被中断时返回空，前端据此隐藏 tok/s。
+    """
+    if tokens <= 0 or secs <= 0:
+        return {}
+    return {"gen_tokens": int(tokens), "gen_secs": round(float(secs), 4)}

@@ -6,13 +6,13 @@ import { describeReply } from '../../services/chat/describe.js'
 import { canContinueReply } from '../../services/chat/reply.js'
 import { continueReply, regenerateReply } from '../../services/chat/store.js'
 import { getMessagePrompt, type PromptArchive } from '../../services/flyai/sessions.js'
+import { FlyApiError } from '../../services/flyai/client.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
 import type { AssistantMessage as AssistantMessageType } from '../../services/chat/types.js'
 import type { RegexScript, StPanel } from '../../services/flyai/types.js'
 import type { CardAppCapabilities, CardAppWriteContext } from '../../services/st/cardApp.js'
 import { CardAppHostContext, type CardAppHost } from '../markdown/CardAppFrame.js'
 import { openSettings } from '../settings/settingsDialogState.js'
-import { showToast } from '../base/toastState.js'
 import { IconButton } from '../base/IconButton.js'
 import { Button } from '../base/Button.js'
 import { Markdown } from '../markdown/Markdown.js'
@@ -152,6 +152,22 @@ export const AssistantMessage = memo(function AssistantMessage({
     .filter(Boolean)
     .join('\n\n')
   const copyText = responseText || notice?.text
+  // 输出速度：后端按每条回复记录输出 token 与流式耗时；任一缺失则不展示
+  const speed =
+    message.outputTokens && message.genSecs && message.genSecs > 0
+      ? message.outputTokens / message.genSecs
+      : 0
+  const speedText =
+    speed > 0
+      ? t('messageSpeed', { speed: speed >= 100 ? Math.round(speed) : speed.toFixed(1) })
+      : ''
+  const speedHint =
+    speed > 0
+      ? t('messageSpeedHint', {
+          tokens: message.outputTokens ?? 0,
+          secs: (message.genSecs ?? 0).toFixed(1),
+        })
+      : ''
   const waiting = streaming && view.steps.length === 0 && !view.answer && !message.thinking
   const summaryEntry = `${message.id}-summary`
   const speaker = showSpeaker ? message.speakerName?.trim() : ''
@@ -170,20 +186,33 @@ export const AssistantMessage = memo(function AssistantMessage({
     )
   )
   const extensionWidgets = useExtensionWidgets((state) => state.widgets)
+  const [promptOpen, setPromptOpen] = useState(false)
   const [promptData, setPromptData] = useState<PromptArchive | null>(null)
+  const [promptError, setPromptError] = useState<string | null>(null)
   const [promptLoading, setPromptLoading] = useState(false)
+  // 先弹层再拉取：慢请求或 404 也有可见反馈，不会像点了没反应。
   const openPrompt = async () => {
     if (promptLoading) {
       return
     }
+    setPromptOpen(true)
+    setPromptData(null)
+    setPromptError(null)
     setPromptLoading(true)
     try {
       setPromptData(await getMessagePrompt(sessionId, message.id))
-    } catch {
-      showToast(t('promptDialogEmpty'))
+    } catch (error) {
+      setPromptError(
+        error instanceof FlyApiError ? error.message : t('promptDialogFailed')
+      )
     } finally {
       setPromptLoading(false)
     }
+  }
+  const closePrompt = () => {
+    setPromptOpen(false)
+    setPromptData(null)
+    setPromptError(null)
   }
   const [viewerImage, setViewerImage] = useState<ToolImage | null>(null)
   return (
@@ -352,6 +381,11 @@ export const AssistantMessage = memo(function AssistantMessage({
               />
             ) : null}
           </div>
+          {speedText ? (
+            <span className={styles.speed} title={speedHint}>
+              {speedText}
+            </span>
+          ) : null}
           {editable && isLast && canContinueReply(message) ? (
             <Button
               variant="outlined"
@@ -371,7 +405,12 @@ export const AssistantMessage = memo(function AssistantMessage({
       {viewerImage ? (
         <ImageViewer image={viewerImage} onClose={() => setViewerImage(null)} />
       ) : null}
-      <PromptDialog data={promptData} onClose={() => setPromptData(null)} />
+      <PromptDialog
+        data={promptData}
+        loading={promptOpen && promptLoading}
+        error={promptOpen ? promptError : null}
+        onClose={closePrompt}
+      />
     </div>
     </CardAppHostContext.Provider>
   )

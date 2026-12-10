@@ -5,9 +5,13 @@ import type { PromptArchive } from '../../services/flyai/sessions.js'
 /** 查看某条回复生成时实际发给模型的提示词（只读弹层）。 */
 export const PromptDialog = ({
   data,
+  loading = false,
+  error = null,
   onClose,
 }: {
   data: PromptArchive | null
+  loading?: boolean
+  error?: string | null
   onClose: () => void
 }) => {
   const t = useTranslate()
@@ -20,7 +24,7 @@ export const PromptDialog = ({
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
-  if (!data) {return null}
+  if (!data && !loading && !error) {return null}
   return (
     <div
       role="dialog"
@@ -72,7 +76,11 @@ export const PromptDialog = ({
           </button>
         </div>
         <div style={{ overflow: 'auto', padding: '12px 16px', fontSize: 12, lineHeight: 1.6 }}>
-          {data.calls.length === 0 ? (
+          {loading ? (
+            <div>{t('promptDialogLoading')}</div>
+          ) : error ? (
+            <div>{error}</div>
+          ) : !data || data.calls.length === 0 ? (
             <div>{t('promptDialogEmpty')}</div>
           ) : (
             data.calls.map((call, index) => (

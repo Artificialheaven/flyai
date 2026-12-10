@@ -164,6 +164,9 @@ export type Message = {
   thinking: string | null
   thinking_blocks?: unknown
   thinking_secs?: number | null
+  /** 该次模型调用的输出 Token 与流式耗时（秒），用于 tok/s 展示 */
+  output_tokens?: number | null
+  gen_secs?: number | null
   tool_calls: ToolCall[] | null
   tool_call_id: string | null
   name: string | null

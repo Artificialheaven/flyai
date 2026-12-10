@@ -518,3 +518,61 @@ def test_quiet_prompt_only_in_request_copy():
     # 原始历史不被改写；quiet_prompt 不落库
     assert history[0].content == "你好"
     assert all("系统旁白" not in (m.content or "") for m in history)
+
+
+class _UsageProvider:
+    """正文 + 末尾用量块：验证 tok/s 统计落库与 done 载荷。"""
+
+    async def stream_chat(self, messages, tool_specs, **kwargs):
+        yield StreamEvent(StreamEventType.CONTENT_DELTA, "hello")
+        # 真实流式至少几十毫秒；这里让耗时远离计时器精度，断言才稳定
+        await asyncio.sleep(0.01)
+        yield StreamEvent(
+            StreamEventType.USAGE,
+            usage={"prompt_tokens": 10, "completion_tokens": 20},
+        )
+
+
+def test_output_speed_stats_recorded():
+    history = [Message(role="user", content="hi")]
+
+    async def collect():
+        events = []
+        async for ev in run_agent_loop(
+            history=history,
+            provider=_UsageProvider(),
+            registry=_FakeRegistry(),
+            settings=ToolSettings(),
+            system_prompt="sys",
+        ):
+            events.append(ev)
+        return events
+
+    events = _run(collect())
+    done = _done(events)
+    assert done["gen_tokens"] == 20
+    assert done["gen_secs"] > 0
+    assistant = [m for m in history if m.role == "assistant"][-1]
+    assert assistant.output_tokens == 20
+    assert assistant.gen_secs and assistant.gen_secs > 0
+    # 字段随消息落盘/回读保持
+    assert Message.from_dict(assistant.to_dict()).output_tokens == 20
+
+
+def test_output_speed_absent_without_usage():
+    """厂商不上报用量时不下发 gen 字段，前端据此不显示 tok/s。"""
+
+    async def collect():
+        events = []
+        async for ev in run_agent_loop(
+            history=[Message(role="user", content="hi")],
+            provider=_ScriptedProvider([("final", "好")]),
+            registry=_FakeRegistry(),
+            settings=ToolSettings(),
+            system_prompt="sys",
+        ):
+            events.append(ev)
+        return events
+
+    done = _done(_run(collect()))
+    assert "gen_tokens" not in done and "gen_secs" not in done

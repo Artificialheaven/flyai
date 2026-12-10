@@ -304,7 +304,10 @@ def get_message_prompt(sid: str, mid: str, request: Request):
         sc.uid, sid, anchor or mid,
     )
     if data is None:
-        raise HTTPException(404, "该消息没有提示词记录（功能上线前的历史消息不回填）")
+        raise HTTPException(
+            404,
+            "该消息没有提示词记录（开场白等非模型生成内容，或功能上线前的历史消息不回填）",
+        )
     return data
 
 

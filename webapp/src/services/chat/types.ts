@@ -156,6 +156,9 @@ export type AssistantMessage = MessageBranch & {
   stopDetails?: StopDetails
   /** 最近一次请求的用量，续写后更新 */
   usage?: MessageUsage
+  /** 本条回复的输出 token 与生成耗时（秒）；用于显示 tok/s，未知时不显示 */
+  outputTokens?: number
+  genSecs?: number
   /** 后端 reply 变体信息；同一轮只在首个气泡上挂载 */
   serverVersions?: ServerVersions
   error?: {

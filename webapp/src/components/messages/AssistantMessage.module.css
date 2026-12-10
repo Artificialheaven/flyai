@@ -143,6 +143,15 @@
   margin-left: auto;
 }
 
+.speed {
+  color: var(--dsw-alias-label-caption);
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
+}
+
 .summary {
   display: flex;
   align-items: center;

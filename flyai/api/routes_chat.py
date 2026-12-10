@@ -1252,6 +1252,21 @@ def _merge_continue_reply(thread, target, history, turn_start, base,
             target.stat_data = copy.deepcopy(new_state)
             session.mvu["stat_data"] = copy.deepcopy(new_state)
         versions.sync_active_reply(thread, target)
+    # 续写的 tok/s 并入原消息：上下文回读时展示整条回复的整体速度
+    extra_tokens = sum(
+        int(getattr(m, "output_tokens", 0) or 0)
+        for m in history[turn_start:]
+        if m.role == "assistant"
+    )
+    extra_secs = sum(
+        float(getattr(m, "gen_secs", 0) or 0)
+        for m in history[turn_start:]
+        if m.role == "assistant"
+    )
+    if extra_tokens > 0:
+        target.output_tokens = int(target.output_tokens or 0) + extra_tokens
+    if extra_secs > 0:
+        target.gen_secs = round(float(target.gen_secs or 0) + extra_secs, 4)
     del history[turn_start:]
     return delta
 

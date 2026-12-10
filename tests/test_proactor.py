@@ -1156,6 +1156,14 @@ def test_e2e_scheduled_job_produces_session_message(tmp_path):
         notice = [m for m in thread.messages
                   if m.role == "user" and getattr(m, "hidden", False)]
         assert len(notice) == 1 and "定时任务" in notice[0].content
+        # 后台主动消息同样归档：查看提示词可按隐藏通知 id 读回整轮请求
+        from flyai.prompt_archive import load_turn
+
+        arc = load_turn(tmp_path, "admin", s.id, notice[0].id)
+        assert arc is not None
+        assert arc["calls"][0]["kind"] == "background:scheduled-job"
+        assert arc["calls"][0]["messages"][0]["role"] == "system"
+        assert arc["calls"][0]["messages"][-1]["content"] == notice[0].content
         # 一次性作业已收尾
         row = next(j for j in jobs.list("admin") if j["id"] == job["id"])
         assert row["enabled"] == 0 and row["last_status"] == "done"

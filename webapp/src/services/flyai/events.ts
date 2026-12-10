@@ -85,7 +85,15 @@ export type ChatStreamEvent =
   | { type: 'session_title'; sessionId?: string; title: string }
   | { type: 'error'; message: string; fatal: boolean }
   /** titlePending：终态时标题仍在后台生成，客户端收尾后需轮询补取 */
-  | { type: 'done'; usage?: Usage; terminal: boolean; titlePending?: boolean }
+  | {
+      type: 'done'
+      usage?: Usage
+      /** 主对话调用的输出 token 与流式耗时（秒），用于显示 tok/s */
+      genTokens?: number
+      genSecs?: number
+      terminal: boolean
+      titlePending?: boolean
+    }
 
 const asRecord = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
@@ -230,6 +238,8 @@ export const decodeChatEvent = (event: string, rawData: unknown): ChatStreamEven
       return {
         type: 'done',
         usage: d.usage && typeof d.usage === 'object' ? (d.usage as Usage) : undefined,
+        genTokens: typeof d.gen_tokens === 'number' ? d.gen_tokens : undefined,
+        genSecs: typeof d.gen_secs === 'number' ? d.gen_secs : undefined,
         // 群聊单个 AI 结束时 terminal=false；缺省视为终态
         terminal: d.terminal !== false,
         titlePending: d.title_pending === true,
