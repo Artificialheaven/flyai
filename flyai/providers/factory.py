@@ -5,12 +5,14 @@ from __future__ import annotations
 from ..config import ProviderConfig
 from .anthropic import AnthropicProvider
 from .base import BaseProvider
+from .deveco import DevecoProvider
 from .openai_compat import OpenAICompatProvider
 
 # 新协议只需在此注册
 _TYPES = {
     "openai": OpenAICompatProvider,
     "anthropic": AnthropicProvider,
+    "deveco": DevecoProvider,
 }
 
 

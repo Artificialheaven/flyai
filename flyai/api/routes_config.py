@@ -83,6 +83,8 @@ class ProviderPayload(BaseModel):
     # 开关关闭时合并的请求参数（关掉默认思考的模型）；None=不传
     thinking_off_params: Optional[dict] = None
     vision: bool = False
+    # DevEco OAuth 账号 id；None=更新时保留原值
+    deveco_account: Optional[str] = None
     owner: Optional[str] = None
     shared: Optional[bool] = None
     min_level: Optional[int] = None
@@ -995,6 +997,7 @@ def create_provider_model(payload: ProviderPayload, request: Request):
         thinking_params=payload.thinking_params or {},
         thinking_off_params=payload.thinking_off_params or {},
         vision=payload.vision,
+        deveco_account=(payload.deveco_account or ""),
         owner=uid,
         shared=False,
         min_level=0,
@@ -1168,6 +1171,11 @@ def update_provider_model(mid: str, payload: ProviderPayload, request: Request):
         "thinking_params": payload.thinking_params or item.thinking_params,
         "thinking_off_params": payload.thinking_off_params or item.thinking_off_params,
         "vision": payload.vision,
+        "deveco_account": (
+            payload.deveco_account
+            if payload.deveco_account is not None
+            else item.deveco_account
+        ),
         "owner": item.owner,
         "shared": item.shared,
         "min_level": item.min_level,

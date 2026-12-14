@@ -124,7 +124,7 @@ class TokenPricing(BaseModel):
 
 class ProviderConfig(BaseModel):
     id: str
-    type: Literal["openai", "anthropic"] = "openai"
+    type: Literal["openai", "anthropic", "deveco"] = "openai"
     base_url: str
     api_key: str = ""
     model: str
@@ -143,6 +143,8 @@ class ProviderConfig(BaseModel):
     codex_masquerade: bool = False
     # 该模型支持图片输入（视觉/多模态）：开启后前端显示图片上传入口
     vision: bool = False
+    # DevEco OAuth 账号 id（非敏感；token 存在 data/deveco/account-*.json）
+    deveco_account: str = ""
     # 归属与共享：owner 为归属用户 uid；shared 开启后 min_level 等级以上用户可见可用
     owner: str = "admin"
     shared: bool = False

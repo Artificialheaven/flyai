@@ -38,6 +38,7 @@ import { Modal } from '../../base/Modal.js'
 import { Select } from '../../base/Select.js'
 import { showToast } from '../../base/toastState.js'
 import { ModelBillingDialog } from '../ModelBillingDialog.js'
+import { DevecoLoginDialog } from '../DevecoLoginDialog.js'
 import { errorText, PanelEmpty, PanelError, Toggle } from './AdminCommon.js'
 import styles from './AdminPanels.module.css'
 
@@ -63,6 +64,7 @@ export const ModelsPanel = () => {
   const [sharingProvider, setSharingProvider] = useState<ProviderView | null>(null)
   const [sharingImage, setSharingImage] = useState<ImageModelView | null>(null)
   const [billingProvider, setBillingProvider] = useState<ProviderView | null>(null)
+  const [devecoOpen, setDevecoOpen] = useState(false)
   const [deleting, setDeleting] = useState<DeleteTarget | null>(null)
   /** 普通用户：null=分组总览，否则进入某个分组（空串表示未分组） */
   const [groupView, setGroupView] = useState<string | null>(null)
@@ -419,14 +421,19 @@ export const ModelsPanel = () => {
           <div className={styles.subtitle}>{t('modelsSubtitle')}</div>
         </div>
         {isAdmin ? (
-          <Button
-            size="s"
-            onClick={() =>
-              tab === 'llm' ? setEditingProvider('new') : setEditingImage('new')
-            }
-          >
-            {t('modelsCreate')}
-          </Button>
+          <div className={styles.actions}>
+            <Button size="s" variant="outlined" onClick={() => setDevecoOpen(true)}>
+              {t('devecoAddProvider')}
+            </Button>
+            <Button
+              size="s"
+              onClick={() =>
+                tab === 'llm' ? setEditingProvider('new') : setEditingImage('new')
+              }
+            >
+              {t('modelsCreate')}
+            </Button>
+          </div>
         ) : null}
       </div>
       {error ? <PanelError message={error} /> : null}
@@ -720,6 +727,15 @@ export const ModelsPanel = () => {
         >
           {t('modelsDeleteDesc', { name: deleting.name })}
         </Modal>
+      ) : null}
+      {devecoOpen ? (
+        <DevecoLoginDialog
+          onClose={() => setDevecoOpen(false)}
+          onDone={() => {
+            setDevecoOpen(false)
+            void load()
+          }}
+        />
       ) : null}
     </div>
   )

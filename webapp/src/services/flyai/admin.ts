@@ -41,6 +41,8 @@ export type ProviderView = {
   thinking_params?: Record<string, unknown> | null
   thinking_off_params?: Record<string, unknown> | null
   vision?: boolean
+  /** DevEco OAuth 账号 id（仅 deveco 类型） */
+  deveco_account?: string
   owner?: string
   shared?: boolean
   min_level?: number
@@ -331,6 +333,7 @@ export type ProviderPayload = {
   thinking_params?: Record<string, unknown>
   thinking_off_params?: Record<string, unknown>
   vision?: boolean
+  deveco_account?: string
   rate?: number | null
   /** null 保持原值；{} 关闭按 token 计费；对象为完整价格配置 */
   pricing?: TokenPricing | Record<string, never> | null
@@ -527,6 +530,92 @@ export const cloneProviderModels = (
     `/api/models/providers/${encodeURIComponent(providerId)}/clone-models`,
     { method: 'POST', body: JSON.stringify(payload) }
   )
+
+// ---- 华为 DevEco Code（OAuth 登录 + 模型接入） ----
+
+export type DevecoAccount = {
+  account_id: string
+  uid?: string
+  username?: string
+  expires?: number
+  client_version?: string
+}
+
+export type DevecoModel = {
+  id: string
+  name: string
+  context: number
+  output: number
+  reasoning: boolean
+  tool_call: boolean
+  vision: boolean
+}
+
+export type DevecoLoginStatus = {
+  status: 'pending' | 'success' | 'error'
+  login_id?: string
+  account?: DevecoAccount
+  models?: DevecoModel[]
+  error?: string
+}
+
+export const devecoLoginStart = (
+  clientVersion = ''
+): Promise<{ login_id: string; url: string; port: number; expires_in: number }> =>
+  request('/api/config/providers/deveco/login/start', {
+    method: 'POST',
+    body: JSON.stringify({ client_version: clientVersion }),
+  })
+
+export const devecoLoginStatus = (loginId: string): Promise<DevecoLoginStatus> =>
+  request(`/api/config/providers/deveco/login/${encodeURIComponent(loginId)}`)
+
+export const devecoLoginComplete = (
+  loginId: string,
+  callbackUrl: string
+): Promise<DevecoLoginStatus> =>
+  request(`/api/config/providers/deveco/login/${encodeURIComponent(loginId)}/complete`, {
+    method: 'POST',
+    body: JSON.stringify({ callback_url: callbackUrl }),
+  })
+
+export const devecoLoginJwt = (
+  jwt: string,
+  clientVersion = ''
+): Promise<DevecoLoginStatus> =>
+  request('/api/config/providers/deveco/login/jwt', {
+    method: 'POST',
+    body: JSON.stringify({ jwt, client_version: clientVersion }),
+  })
+
+export const listDevecoAccounts = (): Promise<{ accounts: DevecoAccount[] }> =>
+  request('/api/config/providers/deveco/accounts')
+
+export const logoutDeveco = (accountId: string): Promise<{ ok: boolean }> =>
+  request('/api/config/providers/deveco/logout', {
+    method: 'POST',
+    body: JSON.stringify({ account_id: accountId }),
+  })
+
+export const getDevecoModels = (
+  accountId: string,
+  refresh = false
+): Promise<{ account: DevecoAccount; models: DevecoModel[] }> =>
+  request(
+    `/api/config/providers/deveco/accounts/${encodeURIComponent(accountId)}/models${
+      refresh ? '?refresh=1' : ''
+    }`
+  )
+
+export const applyDevecoModels = (payload: {
+  account_id: string
+  model_ids: string[]
+  group?: string
+}): Promise<{ ok: boolean; providers: string[]; models: string[] }> =>
+  request('/api/config/providers/deveco/apply', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
 
 export const updateProvider = (id: string, payload: ProviderPayload): Promise<ProviderView> =>
   request<ProviderView>(`/api/models/providers/${encodeURIComponent(id)}`, {
