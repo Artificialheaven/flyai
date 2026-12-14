@@ -195,6 +195,20 @@ def test_account_store_roundtrip(tmp_path):
     assert deveco.load_account("user-1") is None
 
 
+def test_export_token_roundtrip():
+    account = {
+        "accountId": "user-1",
+        "username": "tester",
+        "uid": "42",
+        "refresh": "aaa.bbb.ccc",
+        "clientVersion": "0.3.1-stable",
+    }
+    token = deveco.export_token(account)
+    assert token.startswith(deveco.EXPORT_PREFIX)
+    assert deveco.extract_jwt_input(token) == "aaa.bbb.ccc"
+    assert deveco.extract_jwt_input("  aaa.bbb.ccc  ") == "aaa.bbb.ccc"
+
+
 def test_headers_include_all_deveco_fields():
     cfg = ProviderConfig(
         id="deveco-glm-5-3",

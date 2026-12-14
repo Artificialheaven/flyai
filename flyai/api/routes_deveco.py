@@ -335,6 +335,19 @@ async def deveco_logout(payload: LogoutPayload, request: Request):
     return {"ok": True}
 
 
+@router.get("/accounts/{account_id}/export")
+async def deveco_export_account(account_id: str, request: Request):
+    """导出可搬到手机/另一台 FlyAI 的登录态（含长有效期 JWT，仅管理员）。"""
+    _require_admin(request)
+    account = deveco.load_account(account_id)
+    if not account:
+        raise HTTPException(404, "账号不存在")
+    return {
+        "account": deveco.public_account(account),
+        "token": deveco.export_token(account),
+    }
+
+
 @router.get("/accounts/{account_id}/models")
 async def deveco_account_models(account_id: str, request: Request, refresh: int = 0):
     _require_admin(request)

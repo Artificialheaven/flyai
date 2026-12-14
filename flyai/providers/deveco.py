@@ -218,9 +218,37 @@ def decode_jwt(token: str) -> dict:
         return {}
 
 
+EXPORT_PREFIX = "flyai-deveco:v1:"
+
+
+def export_token(account: dict) -> str:
+    """导出可跨设备搬用的登录态：只含长有效期 JWT 与非敏感展示信息。"""
+    payload = {
+        "v": 1,
+        "jwt": account.get("refresh") or "",
+        "username": account.get("username") or "",
+        "uid": account.get("uid") or "",
+        "client_version": account.get("clientVersion") or "",
+    }
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    body = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    return EXPORT_PREFIX + body
+
+
 def extract_jwt_input(raw: str) -> str:
     text = str(raw or "").strip()
     if not text:
+        return ""
+    if text.startswith(EXPORT_PREFIX):
+        body = text[len(EXPORT_PREFIX):]
+        body += "=" * ((4 - len(body) % 4) % 4)
+        try:
+            payload = json.loads(base64.urlsafe_b64decode(body).decode("utf-8"))
+            jwt = payload.get("jwt") if isinstance(payload, dict) else ""
+            if isinstance(jwt, str) and jwt:
+                return jwt.strip()
+        except Exception:
+            pass
         return ""
     if text.startswith("{"):
         try:

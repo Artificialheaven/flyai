@@ -7,6 +7,9 @@ import {
   devecoLoginJwt,
   devecoLoginStart,
   devecoLoginStatus,
+  exportDevecoAccount,
+  listDevecoAccounts,
+  logoutDeveco,
   type DevecoAccount,
   type DevecoLoginStatus,
   type DevecoModel,
@@ -42,11 +45,13 @@ export const DevecoLoginDialog = ({
   const [loginId, setLoginId] = useState('')
   const [loginUrl, setLoginUrl] = useState('')
   const [account, setAccount] = useState<DevecoAccount | null>(null)
+  const [accounts, setAccounts] = useState<DevecoAccount[]>([])
   const [models, setModels] = useState<DevecoModel[]>([])
   const [selected, setSelected] = useState<string[]>([])
   const [callbackUrl, setCallbackUrl] = useState('')
   const [jwt, setJwt] = useState('')
   const [showAdvanced, setShowAdvanced] = useState(false)
+  const [manualToken, setManualToken] = useState('')
   const timer = useRef<number | null>(null)
   const pollRef = useRef<(id: string) => void>(() => {})
 
@@ -59,6 +64,60 @@ export const DevecoLoginDialog = ({
 
   useEffect(() => stopPolling, [])
 
+  const refreshAccounts = async () => {
+    try {
+      const result = await listDevecoAccounts()
+      setAccounts(result.accounts ?? [])
+    } catch {
+      // 未登录/旧后端时忽略
+    }
+  }
+
+  const copyText = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {
+      const area = document.createElement('textarea')
+      area.value = text
+      area.style.position = 'fixed'
+      area.style.opacity = '0'
+      document.body.appendChild(area)
+      area.select()
+      try {
+        return document.execCommand('copy')
+      } catch {
+        return false
+      } finally {
+        area.remove()
+      }
+    }
+  }
+
+  const copyState = async (accountId: string) => {
+    try {
+      const result = await exportDevecoAccount(accountId)
+      if (await copyText(result.token)) {
+        setManualToken('')
+        showToast({ key: 'devecoExportCopied' })
+      } else {
+        setManualToken(result.token)
+        showToast({ key: 'devecoExportManual' })
+      }
+    } catch (failure) {
+      setError(t('devecoApplyFailed', { message: errorText(failure) }))
+    }
+  }
+
+  const logoutAccount = async (accountId: string) => {
+    try {
+      await logoutDeveco(accountId)
+      await refreshAccounts()
+    } catch (failure) {
+      setError(t('devecoApplyFailed', { message: errorText(failure) }))
+    }
+  }
+
   const accept = (result: DevecoLoginStatus) => {
     if (result.status === 'success') {
       stopPolling()
@@ -69,6 +128,7 @@ export const DevecoLoginDialog = ({
       setSelected(list.map((item) => item.id))
       setPhase('models')
       setError('')
+      void refreshAccounts()
       return true
     }
     if (result.status === 'error') {
@@ -119,6 +179,7 @@ export const DevecoLoginDialog = ({
 
   // 弹窗打开即准备回调会话，用户点击时同步 window.open，避免被拦截
   useEffect(() => {
+    void refreshAccounts()
     void start()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -219,6 +280,50 @@ export const DevecoLoginDialog = ({
         )
       }
     >
+      {accounts.length > 0 ? (
+        <div className={styles.accounts}>
+          <div className={styles.accountsTitle}>{t('devecoAccountsTitle')}</div>
+          {accounts.map((item) => (
+            <div key={item.account_id} className={styles.accountRow}>
+              <span className={styles.accountMain}>
+                <span className={styles.accountName}>{item.username || item.account_id}</span>
+                <span className={styles.accountMeta}>
+                  {item.expires
+                    ? t('devecoAccountExpires', {
+                        time: new Date(item.expires).toLocaleString(),
+                      })
+                    : ''}
+                </span>
+              </span>
+              <Button
+                size="s"
+                variant="outlined"
+                onClick={() => void copyState(item.account_id)}
+              >
+                {t('devecoCopyState')}
+              </Button>
+              <Button
+                size="s"
+                variant="outlined"
+                onClick={() => void logoutAccount(item.account_id)}
+              >
+                {t('devecoLogoutAccount')}
+              </Button>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {manualToken ? (
+        <div className={styles.advanced}>
+          <p className={styles.hint}>{t('devecoExportManualHint')}</p>
+          <textarea
+            className={styles.textarea}
+            readOnly
+            value={manualToken}
+            onFocus={(event) => event.currentTarget.select()}
+          />
+        </div>
+      ) : null}
       {phase !== 'models' ? (
         <>
           <div className={styles.providerHead}>

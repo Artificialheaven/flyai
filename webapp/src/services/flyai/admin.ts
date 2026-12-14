@@ -597,6 +597,13 @@ export const logoutDeveco = (accountId: string): Promise<{ ok: boolean }> =>
     body: JSON.stringify({ account_id: accountId }),
   })
 
+export const exportDevecoAccount = (
+  accountId: string
+): Promise<{ account: DevecoAccount; token: string }> =>
+  request(
+    `/api/config/providers/deveco/accounts/${encodeURIComponent(accountId)}/export`
+  )
+
 export const getDevecoModels = (
   accountId: string,
   refresh = false
