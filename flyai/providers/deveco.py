@@ -30,7 +30,11 @@ import httpx
 from ..config import ProviderConfig
 from ..errors import ProviderError
 from ..schemas import Message
-from .base import BaseProvider, StreamEvent  # noqa: F401  (StreamEvent re-export 便于测试)
+from .base import (
+    BaseProvider,
+    StreamEvent,
+    StreamEventType,
+)  # noqa: F401  (StreamEvent re-export 便于测试)
 from .openai_compat import OpenAICompatProvider
 
 STUDIO = "https://cn.devecostudio.huawei.com"
@@ -309,8 +313,10 @@ async def jwt_for(temp_token: str) -> str:
 
 
 async def check_jwt(jwt: str, refresh: bool) -> dict:
+    # 与 magpie/桌面脚本一致：refresh 与 jwtToken 是请求头，不是 query 参数
     status, text = await auth_get(
-        JWTOKEN_URL, params={"refresh": "true" if refresh else "false", "jwtToken": jwt}
+        JWTOKEN_URL,
+        headers={"refresh": "true" if refresh else "false", "jwtToken": jwt},
     )
     if status in (401, 403):
         raise ProviderError(EXPIRED_MESSAGE, status_code=401)
@@ -335,6 +341,10 @@ async def check_jwt(jwt: str, refresh: bool) -> dict:
     }
 
 
+def _looks_like_jwt(value: Any) -> bool:
+    return isinstance(value, str) and value.count(".") == 2 and len(value) > 40
+
+
 async def signed_in(jwt: str, client_version: str = "") -> dict:
     info = await check_jwt(jwt, refresh=False)
     if not info["real_name"]:
@@ -345,9 +355,11 @@ async def signed_in(jwt: str, client_version: str = "") -> dict:
     username = str(claims.get("userName") or "").strip()
     account_id = username or uid or uuid.uuid4().hex
     now_ms = int(time.time() * 1000)
+    # 华为刷新会轮换 refresh token：优先保存服务端返回的新值
+    refresh = info.get("refreshToken") if _looks_like_jwt(info.get("refreshToken")) else jwt
     return {
         "type": "oauth",
-        "refresh": jwt,
+        "refresh": refresh,
         "access": info["access"],
         "expires": now_ms + ACCESS_MS,
         "accountId": account_id,
@@ -421,6 +433,8 @@ class TokenManager:
             info = await check_jwt(account.get("refresh") or "", refresh=True)
             if not info["real_name"]:
                 raise ProviderError(REAL_NAME_REQUIRED, status_code=403)
+            if _looks_like_jwt(info.get("refreshToken")):
+                account["refresh"] = info["refreshToken"]
             account["access"] = info["access"]
             account["expires"] = int(time.time() * 1000) + ACCESS_MS
             save_account(account)
@@ -1093,6 +1107,23 @@ class DevecoProvider(OpenAICompatProvider):
             "X-DevEco-Improvement-Enabled": "true" if improvement else "false",
         }
 
+    async def _run_stream_once(
+        self, url: str, body: dict, headers: dict, include_usage: bool
+    ) -> AsyncIterator[StreamEvent]:
+        """DevEco 每个 chunk 都下发**累计** usage，这里只保留最后一份。
+
+        共用解析器按增量 usage 求和；若原样下发会把累计值反复相加，
+        导致 token 统计和 tok/s 严重偏大。
+        """
+        latest = None
+        async for event in self._run_stream(url, body, headers, include_usage):
+            if event.type == StreamEventType.USAGE and event.usage:
+                latest = event.usage
+                continue
+            yield event
+        if latest is not None:
+            yield StreamEvent(StreamEventType.USAGE, usage=latest)
+
     async def _stream_chat(
         self,
         messages: List[Message],
@@ -1146,7 +1177,7 @@ class DevecoProvider(OpenAICompatProvider):
             yielded = False
             try:
                 try:
-                    async for event in self._run_stream(url, normalized, headers, True):
+                    async for event in self._run_stream_once(url, normalized, headers, True):
                         yielded = True
                         yield event
                 except ProviderError as exc:
@@ -1157,7 +1188,7 @@ class DevecoProvider(OpenAICompatProvider):
                         access = await get_manager(account_id).get_access(force=True)
                         headers = dict(headers)
                         headers["Authorization"] = "Bearer " + access
-                        async for event in self._run_stream(url, normalized, headers, True):
+                        async for event in self._run_stream_once(url, normalized, headers, True):
                             yielded = True
                             yield event
                     elif (
@@ -1166,7 +1197,7 @@ class DevecoProvider(OpenAICompatProvider):
                         and not yielded
                     ):
                         # 个别兼容层不认 stream_options：去掉后重试一次
-                        async for event in self._run_stream(url, normalized, headers, False):
+                        async for event in self._run_stream_once(url, normalized, headers, False):
                             yielded = True
                             yield event
                     elif is_overflow_text(text):

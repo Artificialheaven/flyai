@@ -195,6 +195,64 @@ def test_account_store_roundtrip(tmp_path):
     assert deveco.load_account("user-1") is None
 
 
+def test_check_jwt_sends_token_as_headers(monkeypatch):
+    """华为 jwToken/check 要求 refresh/jwtToken 放在请求头，而不是 query。"""
+    captured = {}
+
+    async def fake_auth_get(url, headers=None, params=None):
+        captured.update(url=url, headers=headers or {}, params=params)
+        return 200, json.dumps(
+            {
+                "status": True,
+                "userInfo": {
+                    "accessToken": "access",
+                    "refreshToken": "",
+                    "realName": True,
+                    "nationalCode": "CN",
+                },
+            }
+        )
+
+    monkeypatch.setattr(deveco, "auth_get", fake_auth_get)
+    info = asyncio.run(deveco.check_jwt("the.jwt.token", refresh=True))
+    assert info["access"] == "access"
+    assert captured["params"] is None
+    assert captured["headers"]["jwtToken"] == "the.jwt.token"
+    assert captured["headers"]["refresh"] == "true"
+
+
+def test_token_manager_persists_rotated_refresh(tmp_path, monkeypatch):
+    deveco.configure(tmp_path)
+    old = "a" * 50 + "." + "b" * 50 + "." + "c" * 20
+    new = "d" * 50 + "." + "e" * 50 + "." + "f" * 20
+    deveco.save_account(
+        {
+            "type": "oauth",
+            "accountId": "user-1",
+            "access": "expired",
+            "refresh": old,
+            "expires": 1,
+            "clientVersion": "0.3.1-stable",
+        }
+    )
+
+    async def fake_check(jwt, refresh):
+        assert refresh is True
+        return {
+            "access": "new-access",
+            "refreshToken": new,
+            "real_name": True,
+            "national_code": "CN",
+        }
+
+    monkeypatch.setattr(deveco, "check_jwt", fake_check)
+    access = asyncio.run(deveco.get_manager("user-1").get_access())
+    assert access == "new-access"
+    saved = deveco.load_account("user-1")
+    assert saved["refresh"] == new
+    assert saved["access"] == "new-access"
+
+
 def test_export_token_roundtrip():
     account = {
         "accountId": "user-1",
