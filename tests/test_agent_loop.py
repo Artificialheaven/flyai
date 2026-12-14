@@ -8,6 +8,7 @@ import pytest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from flyai.agent import loop as loop_mod
 from flyai.agent.loop import run_agent_loop
 from flyai.config import ToolSettings
 from flyai.providers.base import StreamEvent, StreamEventType
@@ -557,6 +558,80 @@ def test_output_speed_stats_recorded():
     assert assistant.gen_secs and assistant.gen_secs > 0
     # 字段随消息落盘/回读保持
     assert Message.from_dict(assistant.to_dict()).output_tokens == 20
+
+
+class _FakeClock:
+    """按调用顺序返回预设时间戳，精确断言计时区间。"""
+
+    def __init__(self, values):
+        self._values = iter(values)
+
+    def perf_counter(self):
+        return next(self._values)
+
+    def monotonic(self):
+        return 0.0
+
+
+class _TimedProvider:
+    async def stream_chat(self, messages, tool_specs, **kwargs):
+        yield StreamEvent(StreamEventType.CONTENT_DELTA, "hello")
+        yield StreamEvent(StreamEventType.THINKING_DELTA, "think")
+        yield StreamEvent(
+            StreamEventType.USAGE,
+            usage={"prompt_tokens": 10, "completion_tokens": 20},
+        )
+
+
+def test_output_speed_measures_first_to_last_sse(monkeypatch):
+    """tok/s 只计首帧到末帧 SSE，建连与 prefill 等待不计入。"""
+    monkeypatch.setattr(loop_mod, "time", _FakeClock([100.0, 102.5, 107.5]))
+    history = [Message(role="user", content="hi")]
+
+    async def collect():
+        events = []
+        async for ev in run_agent_loop(
+            history=history,
+            provider=_TimedProvider(),
+            registry=_FakeRegistry(),
+            settings=ToolSettings(),
+            system_prompt="sys",
+        ):
+            events.append(ev)
+        return events
+
+    done = _done(_run(collect()))
+    assert done["gen_tokens"] == 20
+    assert done["gen_secs"] == 7.5
+    assistant = [m for m in history if m.role == "assistant"][-1]
+    assert assistant.gen_secs == 7.5
+
+
+def test_background_speed_measures_first_to_last_sse(monkeypatch):
+    """主动消息与主对话同口径：首帧到末帧，不含 prefill。"""
+    from flyai.proactor import runner as runner_mod
+
+    monkeypatch.setattr(runner_mod, "time", _FakeClock([50.0, 53.0]))
+
+    class _Provider:
+        def stream_chat(self, messages, tool_specs, **kwargs):
+            async def gen():
+                yield StreamEvent(StreamEventType.CONTENT_DELTA, "hi")
+                yield StreamEvent(
+                    StreamEventType.USAGE,
+                    usage={"completion_tokens": 12},
+                )
+
+            return gen()
+
+    text, tokens, secs = _run(
+        runner_mod._complete_capped(
+            _Provider(), [Message(role="user", content="hi")], "", 100
+        )
+    )
+    assert text == "hi"
+    assert tokens == 12
+    assert secs == 3.0
 
 
 def test_output_speed_absent_without_usage():

@@ -382,7 +382,7 @@ export const AssistantMessage = memo(function AssistantMessage({
             ) : null}
           </div>
           {speedText ? (
-            <span className={styles.speed} title={speedHint}>
+            <span className={clsx(styles.speed, isLast && styles.alwaysShow)} title={speedHint}>
               {speedText}
             </span>
           ) : null}

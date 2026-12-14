@@ -2,7 +2,9 @@
   position: relative;
 
   &:hover .actions,
-  &:focus-within .actions {
+  &:hover .speed,
+  &:focus-within .actions,
+  &:focus-within .speed {
     opacity: 1;
   }
 
@@ -150,6 +152,12 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   user-select: none;
+  opacity: 0;
+  transition: opacity var(--ds-transition-duration) var(--ds-ease-in-out);
+
+  &.alwaysShow {
+    opacity: 1;
+  }
 }
 
 .summary {

@@ -706,15 +706,22 @@ async def run_agent_loop(
                     })
                 except Exception:
                     pass
-            # 单次调用计时：tok/s = 该次输出 token / 流式耗时（含首字延迟）
-            call_started = time.perf_counter()
+            # 单次调用计时：tok/s = 该次输出 token / 首帧 SSE 到末帧 SSE 的间隔，
+            # 不含建连与首字等待（prefill）。
+            call_started: Optional[float] = None
+            call_last: Optional[float] = None
             call_out = 0
+            call_secs = 0.0
             try:
                 async for ev in provider.stream_chat(
                     request_messages, tool_specs,
                     deep_thinking=deep_thinking, max_tokens=max_tokens,
                     extra_params=extra_params, session_id=session_id,
                 ):
+                    now = time.perf_counter()
+                    if call_started is None:
+                        call_started = now
+                    call_last = now
                     if ev.type in (
                         StreamEventType.CONTENT_DELTA,
                         StreamEventType.CONTENT_REPLACE,
@@ -746,7 +753,8 @@ async def run_agent_loop(
                 if think_since is not None:
                     think_secs += time.monotonic() - think_since
                     think_since = None
-                call_secs = time.perf_counter() - call_started
+                if call_started is not None and call_last is not None:
+                    call_secs = call_last - call_started
                 gen_tokens += call_out
                 gen_secs += call_secs
                 break
@@ -759,6 +767,10 @@ async def run_agent_loop(
                     think_secs += time.monotonic() - think_since
                     think_since = None
                 if partial_text or partial_think or calls:
+                    # 停止时同样只计首帧到末帧；首帧前就中断则没有可用的速度口径
+                    partial_secs = None
+                    if call_started is not None:
+                        partial_secs = (call_last or time.perf_counter()) - call_started
                     history.append(
                         _tag_actor(
                             Message(
@@ -768,7 +780,7 @@ async def run_agent_loop(
                                 thinking_blocks=thinking_blocks,
                                 thinking_secs=round(think_secs, 1) or None,
                                 output_tokens=call_out or None,
-                                gen_secs=round(time.perf_counter() - call_started, 4) or None,
+                                gen_secs=round(partial_secs, 4) if partial_secs else None,
                                 tool_calls=calls,
                             ),
                             actor,

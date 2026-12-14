@@ -50,16 +50,23 @@ async def _complete_capped(provider, messages: List[Message],
             logger.exception("主动消息提示词归档失败 sid=%s", session_id)
     parts: List[str] = []
     out_tokens = 0
-    started = time.perf_counter()
+    # tok/s 口径与主对话一致：首帧 SSE 到末帧 SSE，不含 prefill
+    started: Optional[float] = None
+    last: Optional[float] = None
     async for ev in provider.stream_chat(
         request_messages, tool_specs=[], max_tokens=max_tokens,
         session_id=session_id,
     ):
+        now = time.perf_counter()
+        if started is None:
+            started = now
+        last = now
         if ev.type == StreamEventType.CONTENT_DELTA and ev.text:
             parts.append(ev.text)
         elif ev.type == StreamEventType.USAGE and ev.usage:
             out_tokens += int(ev.usage.get("completion_tokens") or 0)
-    return "".join(parts), out_tokens, time.perf_counter() - started
+    gen_secs = last - started if started is not None and last is not None else 0.0
+    return "".join(parts), out_tokens, gen_secs
 
 
 def _build_scope(state, uid: str) -> Optional[UserScope]:
