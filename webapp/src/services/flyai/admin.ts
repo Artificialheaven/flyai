@@ -25,12 +25,38 @@ export type TokenPricing = {
 }
 
 /** GET /api/config 返回的模型视图：本人自建含 base_url/掩码 api_key；他人共享只有精简字段 */
+export type ProviderConnectionView = {
+  id: string
+  name: string
+  type: 'openai' | 'anthropic' | 'deveco' | string
+  base_url: string
+  /** 掩码后的 Key；未设置时为空串 */
+  api_key: string
+  key_set?: boolean
+  codex_masquerade: boolean
+  deveco_account?: string
+  /** 挂在该提供商下的模型数量 */
+  model_count?: number
+}
+
+export type ProviderConnectionPayload = {
+  name?: string
+  type?: string
+  base_url?: string
+  /** 留空或回传掩码串表示保持不变 */
+  api_key?: string
+  codex_masquerade?: boolean
+  deveco_account?: string
+}
+
 export type ProviderView = {
   id: string
+  /** 所属提供商（connection）id，仅管理端下发 */
+  connection_id?: string
   model: string
   /** 分组：用户模型页先展示分组；空串=未分组 */
   group?: string
-  /** 同一提供商（同 base_url + 同 key）的稳定标识，仅管理端下发 */
+  /** 同一提供商的稳定标识（等同 connection_id），仅管理端下发 */
   provider_key?: string
   /** 该提供商是否开启 Codex 伪装（同提供商所有模型共享） */
   codex_masquerade?: boolean
@@ -185,6 +211,7 @@ export type AfdianSettingsView = {
 /** GET /api/config 的子集：模型管理与系统默认值需要的字段 */
 export type AdminConfig = {
   active_provider?: string
+  provider_connections?: ProviderConnectionView[]
   providers: ProviderView[]
   image_models: ImageModelView[]
   tools: { enabled: boolean; max_iterations: number; timeout_seconds: number }
@@ -322,6 +349,8 @@ export type BackgroundPatch = {
 
 export type ProviderPayload = {
   id?: string
+  /** 挂到已有提供商；提供时后端以提供商凭据为准 */
+  connection_id?: string
   type?: string
   base_url?: string
   api_key?: string
@@ -502,6 +531,28 @@ export const createProvider = (payload: ProviderPayload): Promise<ProviderView> 
     method: 'POST',
     body: JSON.stringify(payload),
   })
+
+/** 管理员：新建提供商（接入点） */
+export const createProviderConnection = (
+  payload: ProviderConnectionPayload
+): Promise<ProviderConnectionView> =>
+  request<ProviderConnectionView>('/api/models/connections', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+
+/** 管理员：修改提供商名称/协议/端点/Key；整组模型热生效 */
+export const updateProviderConnection = (
+  id: string,
+  payload: ProviderConnectionPayload
+): Promise<ProviderConnectionView & { updated?: number }> =>
+  request<ProviderConnectionView & { updated?: number }>(
+    `/api/models/connections/${encodeURIComponent(id)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }
+  )
 
 /** 管理员：用临时 base_url/api_key 拉取上游模型列表（不落库） */
 export const discoverProviderModels = (payload: {

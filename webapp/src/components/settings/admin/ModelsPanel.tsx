@@ -18,11 +18,13 @@ import {
   testProvider,
   updateImageModel,
   updateProvider,
+  updateProviderConnection,
   type AdminConfig,
   type ImageModelPayload,
   type ImageModelView,
   type ImageModelType,
   type PricePeriod,
+  type ProviderConnectionView,
   type ProviderPayload,
   type ProviderView,
   type TokenPricing,
@@ -53,6 +55,7 @@ export const ModelsPanel = () => {
   const activeImageModelId = useSettings((state) => state.activeImageModelId)
   const [tab, setTab] = useState<Tab>('llm')
   const [providers, setProviders] = useState<ProviderView[]>([])
+  const [providerConnections, setProviderConnections] = useState<ProviderConnectionView[]>([])
   const [imageModels, setImageModels] = useState<ImageModelView[]>([])
   const [globalActive, setGlobalActive] = useState('')
   const [globalImageActive, setGlobalImageActive] = useState('')
@@ -60,6 +63,11 @@ export const ModelsPanel = () => {
   const [error, setError] = useState('')
   const [busyId, setBusyId] = useState('')
   const [editingProvider, setEditingProvider] = useState<ProviderView | 'new' | null>(null)
+  /** 编辑提供商（connection）：key=只改 API Key，full=名称/类型/地址/Key */
+  const [editingConnection, setEditingConnection] = useState<{
+    connection: ProviderConnectionView
+    mode: 'key' | 'full'
+  } | null>(null)
   const [editingImage, setEditingImage] = useState<ImageModelView | 'new' | null>(null)
   const [sharingProvider, setSharingProvider] = useState<ProviderView | null>(null)
   const [sharingImage, setSharingImage] = useState<ImageModelView | null>(null)
@@ -110,22 +118,37 @@ export const ModelsPanel = () => {
   }, [providers])
   const groupLabel = (group: string) => group || t('modelsGroupUngrouped')
 
-  /** 管理端：同一提供商（同 base_url + 同 key）的模型合并成一组，点击表头展开 */
+  /** 管理端：同一提供商（connection）的模型合并成一组，点击表头展开 */
   const providerGroups = useMemo(() => {
-    const map = new Map<string, { key: string; base_url: string; models: ProviderView[] }>()
+    const connById = new Map(providerConnections.map((conn) => [conn.id, conn]))
+    const map = new Map<
+      string,
+      {
+        key: string
+        connection: ProviderConnectionView | null
+        base_url: string
+        models: ProviderView[]
+      }
+    >()
     for (const provider of providers) {
       const key =
-        provider.provider_key || `${provider.base_url ?? ''}\n${provider.api_key ?? ''}`
+        provider.connection_id ||
+        provider.provider_key ||
+        `${provider.base_url ?? ''}\n${provider.api_key ?? ''}`
+      const connection = provider.connection_id
+        ? (connById.get(provider.connection_id) ?? null)
+        : null
       const entry = map.get(key) ?? {
         key,
-        base_url: provider.base_url ?? '',
+        connection,
+        base_url: connection?.base_url ?? provider.base_url ?? '',
         models: [] as ProviderView[],
       }
       entry.models.push(provider)
       map.set(key, entry)
     }
     return [...map.values()]
-  }, [providers])
+  }, [providers, providerConnections])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -134,6 +157,7 @@ export const ModelsPanel = () => {
       const config: AdminConfig = await getConfig()
       const nextProviders = config.providers ?? []
       setProviders(nextProviders)
+      setProviderConnections(config.provider_connections ?? [])
       setImageModels(config.image_models ?? [])
       setGlobalActive(config.active_provider ?? '')
       setGlobalImageActive(config.image_generation?.image_model_id ?? '')
@@ -484,6 +508,13 @@ export const ModelsPanel = () => {
           <div className={styles.list}>
             {providerGroups.map((group) => {
               const open = expandedProviders[group.key] ?? providerGroups.length === 1
+              const conn = group.connection
+              const maskedKey = conn ? conn.api_key : (group.models[0]?.api_key ?? '')
+              const codexOn = conn
+                ? Boolean(conn.codex_masquerade)
+                : Boolean(group.models[0]?.codex_masquerade)
+              const displayName = conn?.name || group.base_url || t('modelsProviderUnknown')
+              const isDeveco = conn?.type === 'deveco'
               return (
                 <div key={group.key} className={styles.providerGroup}>
                   <div className={styles.providerHead}>
@@ -495,18 +526,37 @@ export const ModelsPanel = () => {
                         setExpandedProviders((prev) => ({ ...prev, [group.key]: !open }))
                       }
                     >
-                      <span className={styles.providerName}>
-                        {group.base_url || t('modelsProviderUnknown')}
-                      </span>
+                      <span className={styles.providerName}>{displayName}</span>
                       <span className={styles.providerMeta} title={group.base_url}>
-                        {group.models[0]?.api_key ? `${group.models[0].api_key} · ` : ''}
+                        {conn?.name && group.base_url ? `${group.base_url} · ` : ''}
+                        {maskedKey ? `${maskedKey} · ` : ''}
                         {t('modelsProviderCount', { count: group.models.length })}
                       </span>
                       <span className={styles.chevron}>{open ? '▾' : '▸'}</span>
                     </button>
+                    {conn && !isDeveco ? (
+                      <Button
+                        size="s"
+                        variant="outlined"
+                        className={styles.providerRefresh}
+                        onClick={() => setEditingConnection({ connection: conn, mode: 'key' })}
+                      >
+                        {t('modelsEditKey')}
+                      </Button>
+                    ) : null}
+                    {conn ? (
+                      <Button
+                        size="s"
+                        variant="outlined"
+                        className={styles.providerRefresh}
+                        onClick={() => setEditingConnection({ connection: conn, mode: 'full' })}
+                      >
+                        {t('modelsEditProvider')}
+                      </Button>
+                    ) : null}
                     <Button
                       size="s"
-                      variant={group.models[0]?.codex_masquerade ? 'primary' : 'outlined'}
+                      variant={codexOn ? 'primary' : 'outlined'}
                       className={styles.providerRefresh}
                       disabled={busyId === group.key || group.models.length === 0}
                       title={t('modelsCodexHint')}
@@ -632,10 +682,23 @@ export const ModelsPanel = () => {
       {editingProvider !== null ? (
         <ProviderForm
           provider={editingProvider === 'new' ? null : editingProvider}
+          connections={providerConnections}
           existingIds={providers.map((item) => item.id)}
           onClose={() => setEditingProvider(null)}
           onSaved={() => {
             setEditingProvider(null)
+            showToast({ key: 'adminSaved' })
+            void load()
+          }}
+        />
+      ) : null}
+      {editingConnection ? (
+        <ConnectionForm
+          connection={editingConnection.connection}
+          mode={editingConnection.mode}
+          onClose={() => setEditingConnection(null)}
+          onSaved={() => {
+            setEditingConnection(null)
             showToast({ key: 'adminSaved' })
             void load()
           }}
@@ -785,14 +848,159 @@ const parsePrice = (text: string): number | null => {
   return Number.isFinite(value) && value >= 0 ? value : null
 }
 
-/** 新建 / 编辑对话模型。api_key 留空表示保持原值（后端会按掩码识别）。 */
+/** 编辑提供商（connection）：mode=key 只改 API Key；full 可改名/类型/地址/Key。 */
+const ConnectionForm = ({
+  connection,
+  mode,
+  onClose,
+  onSaved,
+}: {
+  connection: ProviderConnectionView
+  mode: 'key' | 'full'
+  onClose: () => void
+  onSaved: () => void
+}) => {
+  const t = useTranslate()
+  const isDeveco = connection.type === 'deveco'
+  const full = mode === 'full'
+  const [name, setName] = useState(connection.name)
+  const [type, setType] = useState<'openai' | 'anthropic'>(
+    connection.type === 'anthropic' ? 'anthropic' : 'openai'
+  )
+  const [baseUrl, setBaseUrl] = useState(connection.base_url)
+  const [apiKey, setApiKey] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const submit = async () => {
+    if (busy) {
+      return
+    }
+    if (full && !isDeveco && !baseUrl.trim()) {
+      setError(t('modelsDiscoverRequired'))
+      return
+    }
+    const payload: {
+      name?: string
+      type?: string
+      base_url?: string
+      api_key?: string
+    } = {}
+    if (full) {
+      payload.name = name.trim()
+      if (!isDeveco) {
+        payload.type = type
+        payload.base_url = baseUrl.trim()
+        payload.api_key = apiKey.trim()
+      }
+    } else {
+      payload.api_key = apiKey.trim()
+    }
+    setBusy(true)
+    setError('')
+    try {
+      await updateProviderConnection(connection.id, payload)
+      onSaved()
+    } catch (err) {
+      setError(t('adminSaveFailed', { message: errorText(err) }))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal
+      title={t(full ? 'modelsEditProviderTitle' : 'modelsEditKeyTitle', {
+        name: connection.name || connection.base_url || connection.id,
+      })}
+      closable
+      className={styles.dialog}
+      mainClassName={styles.dialogMain}
+      onClose={() => (busy ? undefined : onClose())}
+      footer={
+        <div className={styles.dialogFooter}>
+          <Button variant="outlined" size="m" disabled={busy} onClick={onClose}>
+            {t('cancel')}
+          </Button>
+          <Button size="m" disabled={busy} onClick={() => void submit()}>
+            {t(busy ? 'adminSaving' : 'adminSave')}
+          </Button>
+        </div>
+      }
+    >
+      {error ? <PanelError message={error} /> : null}
+      {full ? (
+        <>
+          <label className={styles.field}>
+            <span className={styles.fieldLabel}>{t('modelsConnectionName')}</span>
+            <input
+              className={styles.input}
+              value={name}
+              placeholder={connection.base_url || t('modelsProviderUnknown')}
+              onChange={(event) => setName(event.target.value)}
+            />
+          </label>
+          {isDeveco ? (
+            <span className={styles.hint}>{t('modelsConnectionDevecoNoKey')}</span>
+          ) : (
+            <>
+              <div className={styles.field}>
+                <span className={styles.fieldLabel}>{t('modelsFieldType')}</span>
+                <Select<'openai' | 'anthropic'>
+                  value={type}
+                  ariaLabel={t('modelsFieldType')}
+                  options={[
+                    { value: 'openai', label: t('modelsTypeOpenai') },
+                    { value: 'anthropic', label: t('modelsTypeAnthropic') },
+                  ]}
+                  onChange={setType}
+                />
+              </div>
+              <label className={styles.field}>
+                <span className={styles.fieldLabel}>{t('modelsFieldBaseUrl')}</span>
+                <input
+                  className={styles.input}
+                  value={baseUrl}
+                  placeholder="https://api.example.com/v1"
+                  onChange={(event) => setBaseUrl(event.target.value)}
+                />
+                <span className={styles.hint}>{t('modelsConnectionBaseUrlHint')}</span>
+              </label>
+            </>
+          )}
+        </>
+      ) : null}
+      {!isDeveco ? (
+        <label className={styles.field}>
+          <span className={styles.fieldLabel}>{t('modelsFieldApiKey')}</span>
+          <input
+            className={styles.input}
+            value={apiKey}
+            placeholder={t('modelsFieldApiKeyKeep')}
+            onChange={(event) => setApiKey(event.target.value)}
+          />
+          <span className={styles.hint}>
+            {connection.api_key
+              ? t('modelsConnectionKeyCurrent', { key: connection.api_key })
+              : t('modelsConnectionKeyEmpty')}
+          </span>
+          <span className={styles.hint}>{t('modelsConnectionKeyHint')}</span>
+        </label>
+      ) : null}
+    </Modal>
+  )
+}
+
+/** 新建 / 编辑对话模型。凭据由所属提供商统一管理。 */
 const ProviderForm = ({
   provider,
+  connections,
   existingIds,
   onClose,
   onSaved,
 }: {
   provider: ProviderView | null
+  connections: ProviderConnectionView[]
   /** 已存在的模型 ID，批量创建时用于生成唯一 ID */
   existingIds: string[]
   onClose: () => void
@@ -806,6 +1014,17 @@ const ProviderForm = ({
   )
   const [baseUrl, setBaseUrl] = useState(provider?.base_url ?? '')
   const [apiKey, setApiKey] = useState('')
+  /** 新建模型：所属提供商（已有 connection id 或 '__new__'）；编辑：锁定原提供商 */
+  const [connectionId, setConnectionId] = useState(
+    provider
+      ? provider.connection_id || '__new__'
+      : connections[0]?.id || '__new__'
+  )
+  const selectedConnection =
+    connectionId && connectionId !== '__new__'
+      ? (connections.find((conn) => conn.id === connectionId) ?? null)
+      : null
+  const usingExistingConnection = Boolean(selectedConnection)
   const [params, setParams] = useState(
     provider?.params && Object.keys(provider.params).length > 0
       ? JSON.stringify(provider.params, null, 2)
@@ -835,18 +1054,20 @@ const ProviderForm = ({
     if (discovering) {
       return
     }
-    if (!baseUrl.trim()) {
+    if (!usingExistingConnection && !baseUrl.trim()) {
       setError(t('modelsDiscoverRequired'))
       return
     }
     setDiscovering(true)
     setError('')
     try {
-      const ids = await discoverProviderModels({
-        type,
-        base_url: baseUrl.trim(),
-        api_key: apiKey.trim(),
-      })
+      const ids = usingExistingConnection && selectedConnection
+        ? await discoverSavedProviderModels(selectedConnection.id)
+        : await discoverProviderModels({
+            type,
+            base_url: baseUrl.trim(),
+            api_key: apiKey.trim(),
+          })
       setDiscovered(ids)
       setSelected(Object.fromEntries(ids.map((id) => [id, false])))
       if (ids.length === 0) {
@@ -970,9 +1191,13 @@ const ProviderForm = ({
       pricing = { cache_hit_input: cacheHitInput, input, output, periods: periodPayload }
     }
     const basePayload: Omit<ProviderPayload, 'id' | 'model' | 'group'> = {
-      type,
-      base_url: baseUrl.trim(),
-      api_key: apiKey.trim(),
+      ...(usingExistingConnection && selectedConnection
+        ? { connection_id: selectedConnection.id }
+        : {
+            type,
+            base_url: baseUrl.trim(),
+            api_key: apiKey.trim(),
+          }),
       params: parsed,
       vision,
       rate: rateValue,
@@ -1045,6 +1270,45 @@ const ProviderForm = ({
           <span className={styles.hint}>{t('modelsFieldIdHint')}</span>
         </label>
       )}
+      {provider ? (
+        <div className={styles.discoverBox}>
+          <div className={styles.row}>
+            <div className={styles.rowText}>
+              <div className={styles.rowLabel}>{t('modelsConnectionCurrent')}</div>
+              <div className={styles.rowDesc}>
+                {selectedConnection
+                  ? `${selectedConnection.name || selectedConnection.base_url} · ${selectedConnection.base_url}${
+                      selectedConnection.api_key ? ` · ${selectedConnection.api_key}` : ''
+                    }`
+                  : `${provider.base_url}${provider.api_key ? ` · ${provider.api_key}` : ''}`}
+              </div>
+            </div>
+          </div>
+          <span className={styles.hint}>{t('modelsConnectionEditHint')}</span>
+        </div>
+      ) : (
+        <label className={styles.field}>
+          <span className={styles.fieldLabel}>{t('modelsFieldConnection')}</span>
+          <Select<string>
+            value={connectionId}
+            ariaLabel={t('modelsFieldConnection')}
+            options={[
+              ...connections.map((conn) => ({
+                value: conn.id,
+                label: conn.name || conn.base_url || conn.id,
+              })),
+              { value: '__new__', label: t('modelsConnectionNew') },
+            ]}
+            onChange={setConnectionId}
+          />
+          {selectedConnection ? (
+            <span className={styles.hint}>
+              {selectedConnection.base_url}
+              {selectedConnection.api_key ? ` · ${selectedConnection.api_key}` : ''}
+            </span>
+          ) : null}
+        </label>
+      )}
       <label className={styles.field}>
         <span className={styles.fieldLabel}>{t('modelsFieldModel')}</span>
         <input
@@ -1055,18 +1319,20 @@ const ProviderForm = ({
         />
       </label>
       <div className={styles.inlineFields}>
-        <div className={styles.field}>
-          <span className={styles.fieldLabel}>{t('modelsFieldType')}</span>
-          <Select<'openai' | 'anthropic'>
-            value={type}
-            ariaLabel={t('modelsFieldType')}
-            options={[
-              { value: 'openai', label: t('modelsTypeOpenai') },
-              { value: 'anthropic', label: t('modelsTypeAnthropic') },
-            ]}
-            onChange={setType}
-          />
-        </div>
+        {usingExistingConnection ? null : (
+          <div className={styles.field}>
+            <span className={styles.fieldLabel}>{t('modelsFieldType')}</span>
+            <Select<'openai' | 'anthropic'>
+              value={type}
+              ariaLabel={t('modelsFieldType')}
+              options={[
+                { value: 'openai', label: t('modelsTypeOpenai') },
+                { value: 'anthropic', label: t('modelsTypeAnthropic') },
+              ]}
+              onChange={setType}
+            />
+          </div>
+        )}
         <label className={styles.field}>
           <span className={styles.fieldLabel}>{t('modelsFieldRate')}</span>
           <input
@@ -1077,24 +1343,30 @@ const ProviderForm = ({
           />
         </label>
       </div>
-      <label className={styles.field}>
-        <span className={styles.fieldLabel}>{t('modelsFieldBaseUrl')}</span>
-        <input
-          className={styles.input}
-          value={baseUrl}
-          placeholder="https://api.example.com/v1"
-          onChange={(event) => setBaseUrl(event.target.value)}
-        />
-      </label>
-      <label className={styles.field}>
-        <span className={styles.fieldLabel}>{t('modelsFieldApiKey')}</span>
-        <input
-          className={styles.input}
-          value={apiKey}
-          placeholder={provider ? t('modelsFieldApiKeyKeep') : t('modelsFieldApiKeyPlaceholder')}
-          onChange={(event) => setApiKey(event.target.value)}
-        />
-      </label>
+      {usingExistingConnection ? null : (
+        <>
+          <label className={styles.field}>
+            <span className={styles.fieldLabel}>{t('modelsFieldBaseUrl')}</span>
+            <input
+              className={styles.input}
+              value={baseUrl}
+              placeholder="https://api.example.com/v1"
+              onChange={(event) => setBaseUrl(event.target.value)}
+            />
+          </label>
+          <label className={styles.field}>
+            <span className={styles.fieldLabel}>{t('modelsFieldApiKey')}</span>
+            <input
+              className={styles.input}
+              value={apiKey}
+              placeholder={
+                provider ? t('modelsFieldApiKeyKeep') : t('modelsFieldApiKeyPlaceholder')
+              }
+              onChange={(event) => setApiKey(event.target.value)}
+            />
+          </label>
+        </>
+      )}
       {provider ? null : (
         <div className={styles.discoverBox}>
           <div className={styles.row}>

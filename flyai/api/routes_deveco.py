@@ -16,7 +16,15 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from ..auth_sessions import resolve_uid
-from ..config import ProviderConfig, save_config
+from ..config import (
+    ProviderConfig,
+    attach_model,
+    create_connection,
+    ensure_connections,
+    find_connection_by_identity,
+    prune_orphan_connections,
+    save_config,
+)
 from ..ids import InvalidName, check_model_id
 from ..providers import deveco
 from ..user import ADMIN_UID
@@ -380,6 +388,8 @@ async def deveco_apply(payload: ApplyPayload, request: Request):
         raise HTTPException(400, "请至少选择一个模型")
 
     created = []
+    cfg = state.config
+    ensure_connections(cfg)
     for model_id in payload.model_ids:
         info = all_models.get(model_id) or models.get(model_id)
         if not info:
@@ -390,16 +400,24 @@ async def deveco_apply(payload: ApplyPayload, request: Request):
         except InvalidName:
             provider_id = "deveco-" + uuid.uuid4().hex[:8]
         existing = next(
-            (p for p in state.config.providers if p.id == provider_id), None
+            (p for p in cfg.providers if p.id == provider_id), None
         )
         vision = "image" in ((info.get("modalities") or {}).get("input") or [])
+        identity = ("deveco", deveco.MAAS_BASE.strip(), "", payload.account_id)
+        conn = find_connection_by_identity(cfg, identity)
+        if conn is None:
+            conn = create_connection(
+                cfg,
+                type="deveco",
+                base_url=deveco.MAAS_BASE,
+                api_key="",
+                deveco_account=payload.account_id,
+            )
         if existing is not None:
-            existing.type = "deveco"
-            existing.base_url = deveco.MAAS_BASE
             existing.model = model_id
             existing.group = payload.group or existing.group
-            existing.deveco_account = payload.account_id
             existing.vision = vision
+            attach_model(cfg, existing, connection=conn)
             created.append(existing)
             continue
         item = ProviderConfig(
@@ -415,8 +433,10 @@ async def deveco_apply(payload: ApplyPayload, request: Request):
             shared=False,
             min_level=0,
         )
-        state.config.providers.append(item)
+        attach_model(cfg, item, connection=conn)
+        cfg.providers.append(item)
         created.append(item)
+    prune_orphan_connections(cfg)
 
     save_config(state.config, state.config_path)
     state.reload_providers()

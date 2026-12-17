@@ -16,7 +16,14 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from ..config import ProviderConfig, save_config
+from ..config import (
+    ProviderConfig,
+    attach_model,
+    ensure_connections,
+    find_connection,
+    save_config,
+    update_connection,
+)
 from ..user import ADMIN_UID
 
 router = APIRouter(prefix="/api/deepseek", tags=["deepseek"])
@@ -137,7 +144,9 @@ async def deepseek_connect(body: ConnectBody, request: Request):
     # 先校验 Key（/user/balance），避免把无效 Key 写进模型列表
     await _fetch_balance(key)
 
-    provider = _official_provider(state.config)
+    cfg = state.config
+    ensure_connections(cfg)
+    provider = _official_provider(cfg)
     if provider is None:
         provider = ProviderConfig(
             id="deepseek-official",
@@ -149,10 +158,15 @@ async def deepseek_connect(body: ConnectBody, request: Request):
             shared=True,
             min_level=0,
         )
-        state.config.providers.append(provider)
+        attach_model(cfg, provider)
+        cfg.providers.append(provider)
     else:
-        provider.api_key = key
         provider.model = model or provider.model
+        conn = find_connection(cfg, provider.connection_id)
+        if conn is not None:
+            update_connection(cfg, conn, {"api_key": key})
+        else:
+            provider.api_key = key
     if body.activate:
         state.config.active_provider = provider.id
     save_config(state.config, getattr(state, "config_path", None))

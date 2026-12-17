@@ -31,6 +31,17 @@ from ..config import (
     ImageModelConfig,
     PixivSettings,
     ProviderConfig,
+    ProviderConnection,
+    attach_model,
+    connection_identity,
+    create_connection,
+    ensure_connections,
+    find_connection,
+    find_connection_by_identity,
+    prune_orphan_connections,
+    remove_provider_model,
+    sync_model_credentials,
+    update_connection,
     StableDiffusionSettings,
     WebSearchSettings,
     BrowserSettings,
@@ -69,6 +80,8 @@ router = APIRouter(prefix="/api", tags=["config"])
 
 class ProviderPayload(BaseModel):
     id: Optional[str] = None
+    # 所属提供商（connection）；提供时忽略凭据字段，直接挂到该提供商
+    connection_id: Optional[str] = None
     type: str = "openai"
     base_url: str = ""
     api_key: str = ""
@@ -92,6 +105,17 @@ class ProviderPayload(BaseModel):
     rate: Optional[float] = None
     # 按 token 计费配置（每 1M token 的点数+时段）；None=不改，{}=关闭
     pricing: Optional[dict] = None
+
+
+class ConnectionPayload(BaseModel):
+    """提供商接入点：空/None 表示保持原值（api_key 掩码串同样保持不变）。"""
+
+    name: Optional[str] = None
+    type: Optional[str] = None
+    base_url: Optional[str] = None
+    api_key: Optional[str] = None
+    codex_masquerade: Optional[bool] = None
+    deveco_account: Optional[str] = None
 
 
 class DiscoverPayload(BaseModel):
@@ -205,7 +229,15 @@ def _provider_key(p: ProviderConfig) -> str:
 def _masked_provider(p: ProviderConfig) -> dict:
     d = p.dict()
     d["api_key"] = mask_api_key(p.api_key) if p.api_key else ""
-    d["provider_key"] = _provider_key(p)
+    d["provider_key"] = p.connection_id or _provider_key(p)
+    return d
+
+
+def _masked_connection(c: ProviderConnection, model_count: int = 0) -> dict:
+    d = c.dict()
+    d["api_key"] = mask_api_key(c.api_key) if c.api_key else ""
+    d["key_set"] = bool(c.api_key)
+    d["model_count"] = model_count
     return d
 
 
@@ -240,6 +272,7 @@ def _public_image_model(m: ImageModelConfig) -> dict:
 def _masked_config(state, uid: Optional[str] = None):
     """返回脱敏后的配置视图。指定 uid 时按权限过滤模型。"""
     cfg = state.config
+    ensure_connections(cfg)
     uid = uid if uid is not None else ""
     level = 0
     if uid == ADMIN_UID:
@@ -318,6 +351,13 @@ def _masked_config(state, uid: Optional[str] = None):
     }
     # 嵌入配置含 api_key（即使掩码）与内部缓存路径，不对普通用户下发
     if uid == ADMIN_UID:
+        counts: dict = {}
+        for p in cfg.providers:
+            counts[p.connection_id] = counts.get(p.connection_id, 0) + 1
+        out["provider_connections"] = [
+            _masked_connection(c, counts.get(c.id, 0))
+            for c in cfg.provider_connections
+        ]
         emb = cfg.embeddings.dict()
         emb["api_key"] = mask_api_key(cfg.embeddings.api_key) if cfg.embeddings.api_key else ""
         out["embeddings"] = emb
@@ -395,6 +435,89 @@ def _persist(state) -> None:
     state.reload_tools()
 
 
+def _replace_provider_models(cfg: AppConfig, items: list) -> None:
+    """PUT /api/config 整段替换模型：保留旧 key 兑现并重建 connection。"""
+    ensure_connections(cfg)
+    old_models = {p.id: p for p in cfg.providers}
+    old_conns = {c.id: c for c in cfg.provider_connections}
+    scratch = AppConfig()
+    new_models = []
+    for raw in items or []:
+        if not isinstance(raw, dict):
+            continue
+        pdata = dict(raw)
+        old = old_models.get(pdata.get("id"))
+        old_conn = old_conns.get(old.connection_id) if old else None
+        hinted = (
+            old_conns.get(str(pdata.get("connection_id") or ""))
+            if pdata.get("connection_id")
+            else None
+        )
+        ref = hinted or old_conn
+        creds_touched = bool(
+            str(pdata.get("base_url") or "").strip()
+            or str(pdata.get("type") or "").strip()
+            or str(pdata.get("api_key") or "").strip()
+            or str(pdata.get("deveco_account") or "").strip()
+        )
+        if ref is not None and not creds_touched:
+            conn_data = ref.dict()
+            if pdata.get("codex_masquerade") is not None:
+                conn_data["codex_masquerade"] = bool(pdata.get("codex_masquerade"))
+            conn = ProviderConnection.parse_obj(conn_data)
+            if find_connection(scratch, conn.id) is None:
+                scratch.provider_connections.append(conn)
+        else:
+            ref_key = ref.api_key if ref else (old.api_key if old else "")
+            kind = pdata.get("type") or (ref.type if ref else "openai")
+            base_url = pdata.get("base_url") or (ref.base_url if ref else "")
+            api_key = _credit_key(pdata.get("api_key", ""), ref_key)
+            deveco_account = pdata.get("deveco_account")
+            if deveco_account is None:
+                deveco_account = ref.deveco_account if ref else ""
+            codex = pdata.get("codex_masquerade")
+            if codex is None:
+                codex = ref.codex_masquerade if ref else False
+            identity = connection_identity(kind, base_url, api_key, deveco_account)
+            same_as_ref = (
+                ref is not None
+                and connection_identity(
+                    ref.type, ref.base_url, ref.api_key, ref.deveco_account
+                ) == identity
+            )
+            if same_as_ref:
+                conn = find_connection(scratch, ref.id)
+                if conn is None:
+                    conn_data = ref.dict()
+                    conn_data["codex_masquerade"] = bool(codex)
+                    conn = ProviderConnection.parse_obj(conn_data)
+                    scratch.provider_connections.append(conn)
+                else:
+                    conn.codex_masquerade = bool(codex)
+            else:
+                conn = find_connection_by_identity(scratch, identity)
+                if conn is None:
+                    conn = create_connection(
+                        scratch,
+                        type=kind,
+                        base_url=base_url,
+                        api_key=api_key,
+                        codex_masquerade=bool(codex),
+                        deveco_account=deveco_account,
+                        name=ref.name if ref is not None else "",
+                    )
+                elif codex:
+                    conn.codex_masquerade = True
+        for key in ("type", "base_url", "api_key", "codex_masquerade", "deveco_account"):
+            pdata.pop(key, None)
+        pdata["connection_id"] = conn.id
+        model = ProviderConfig.parse_obj(pdata)
+        sync_model_credentials(model, conn)
+        new_models.append(model)
+    cfg.provider_connections = scratch.provider_connections
+    cfg.providers = new_models
+
+
 # ---- 全局配置 ----
 
 @router.get("/config")
@@ -412,14 +535,7 @@ def put_config(payload: ConfigPayload, request: Request):
     cfg = state.config
 
     if payload.providers is not None:
-        new_providers = []
-        for pdata in payload.providers:
-            old = next((p for p in cfg.providers if p.id == pdata.get("id")), None)
-            pdata = dict(pdata)
-            if old is not None:
-                pdata["api_key"] = _credit_key(pdata.get("api_key", ""), old.api_key)
-            new_providers.append(pdata)
-        cfg.providers = [ProviderConfig.parse_obj(p) for p in new_providers]
+        _replace_provider_models(cfg, payload.providers)
 
     if payload.active_provider is not None:
         cfg.active_provider = payload.active_provider
@@ -966,6 +1082,8 @@ def _require_item(item):
 def create_provider_model(payload: ProviderPayload, request: Request):
     uid = _require_admin(request)
     state = request.app.state.flyai
+    cfg = state.config
+    ensure_connections(cfg)
     mid = (payload.id or "").strip() or uuid.uuid4().hex
     try:
         check_model_id(mid)
@@ -973,40 +1091,117 @@ def create_provider_model(payload: ProviderPayload, request: Request):
         raise HTTPException(
             400, "模型 ID 只能以字母或数字开头，仅含字母/数字/点/下划线/短横线"
         )
-    if _find_provider(state.config, mid) is not None:
+    if _find_provider(cfg, mid) is not None:
         raise HTTPException(400, "模型 ID 已存在")
-    inherited_codex = any(
-        p.base_url.strip() == payload.base_url.strip()
-        and p.api_key == payload.api_key
-        and p.codex_masquerade
-        for p in state.config.providers
-    )
+    conn = None
+    if payload.connection_id:
+        conn = find_connection(cfg, payload.connection_id)
+        if conn is None:
+            raise HTTPException(404, "提供商不存在")
     item = ProviderConfig(
         id=mid,
-        type=payload.type,
-        base_url=payload.base_url,
-        api_key=payload.api_key,
+        connection_id=conn.id if conn else "",
+        type=conn.type if conn else payload.type,
+        base_url=conn.base_url if conn else payload.base_url,
+        api_key=conn.api_key if conn else payload.api_key,
         model=payload.model,
         group=payload.group or "",
         codex_masquerade=(
-            payload.codex_masquerade
-            if payload.codex_masquerade is not None
-            else inherited_codex
+            conn.codex_masquerade
+            if conn
+            else bool(payload.codex_masquerade)
         ),
         params=payload.params or {},
         thinking_params=payload.thinking_params or {},
         thinking_off_params=payload.thinking_off_params or {},
         vision=payload.vision,
-        deveco_account=(payload.deveco_account or ""),
+        deveco_account=(conn.deveco_account if conn else (payload.deveco_account or "")),
         owner=uid,
         shared=False,
         min_level=0,
         rate=(payload.rate if payload.rate is not None else 1.0),
         pricing=_merge_pricing(payload.pricing, None),
     )
-    state.config.providers.append(item)
+    attach_model(cfg, item, connection=conn)
+    cfg.providers.append(item)
     _persist(state)
     return _masked_provider(item)
+
+
+# ---- 提供商（connection）CRUD ----
+
+@router.post("/models/connections")
+def create_provider_connection(payload: ConnectionPayload, request: Request):
+    """新建提供商（接入点）；模型再通过 connection_id 挂上来。"""
+    _require_admin(request)
+    state = request.app.state.flyai
+    cfg = state.config
+    ensure_connections(cfg)
+    conn = create_connection(
+        cfg,
+        type=(payload.type or "openai"),
+        base_url=(payload.base_url or ""),
+        api_key=(payload.api_key or ""),
+        name=(payload.name or ""),
+        codex_masquerade=bool(payload.codex_masquerade),
+        deveco_account=(payload.deveco_account or ""),
+    )
+    _persist(state)
+    return _masked_connection(conn, 0)
+
+
+@router.put("/models/connections/{cid}")
+def update_provider_connection(
+    cid: str, payload: ConnectionPayload, request: Request
+):
+    """修改提供商名称/协议/端点/Key/Codex 伪装；其下所有模型立即生效。"""
+    _require_admin(request)
+    state = request.app.state.flyai
+    cfg = state.config
+    ensure_connections(cfg)
+    conn = _require_item(find_connection(cfg, cid))
+    changes = {}
+    if payload.name is not None:
+        changes["name"] = payload.name.strip()
+    if payload.type is not None and payload.type.strip():
+        kind = payload.type.strip()
+        if kind not in ("openai", "anthropic", "deveco"):
+            raise HTTPException(400, "不支持的提供商类型")
+        changes["type"] = kind
+    if payload.base_url is not None and payload.base_url.strip():
+        changes["base_url"] = payload.base_url.strip()
+    if payload.api_key is not None:
+        changes["api_key"] = _credit_key(payload.api_key, conn.api_key)
+    if payload.codex_masquerade is not None:
+        changes["codex_masquerade"] = bool(payload.codex_masquerade)
+    if payload.deveco_account is not None:
+        changes["deveco_account"] = payload.deveco_account
+    count = update_connection(cfg, conn, changes)
+    _persist(state)
+    view = _masked_connection(conn, count)
+    view["updated"] = count
+    return view
+
+
+@router.delete("/models/connections/{cid}")
+def delete_provider_connection(cid: str, request: Request, cascade: bool = False):
+    """删除提供商；仍有模型引用时默认拒绝，cascade=1 连同其模型一起删除。"""
+    _require_admin(request)
+    state = request.app.state.flyai
+    cfg = state.config
+    ensure_connections(cfg)
+    conn = _require_item(find_connection(cfg, cid))
+    models = [p for p in cfg.providers if p.connection_id == conn.id]
+    if models and not cascade:
+        raise HTTPException(400, f"该提供商下还有 {len(models)} 个模型，请先删除模型")
+    if models:
+        removed_ids = {p.id for p in models}
+        cfg.providers = [p for p in cfg.providers if p.id not in removed_ids]
+        if cfg.active_provider in removed_ids:
+            cfg.active_provider = ""
+    cfg.provider_connections = [c for c in cfg.provider_connections if c.id != conn.id]
+    _persist(state)
+    return {"ok": True, "removed": len(models)}
 
 
 async def _fetch_upstream_models(
@@ -1105,7 +1300,10 @@ def clone_provider_models(mid: str, payload: CloneModelsPayload, request: Reques
     """管理员：按现有提供商批量补建缺失模型（复用同一接口/Key/参数，不泄露密钥）。"""
     uid = _require_admin(request)
     state = request.app.state.flyai
-    src = _require_item(_find_provider(state.config, mid))
+    cfg = state.config
+    ensure_connections(cfg)
+    src = _require_item(_find_provider(cfg, mid))
+    conn = find_connection(cfg, src.connection_id)
     names = []
     for name in payload.models or []:
         if isinstance(name, str):
@@ -1114,13 +1312,14 @@ def clone_provider_models(mid: str, payload: CloneModelsPayload, request: Reques
                 names.append(name)
     if not names:
         raise HTTPException(400, "请选择要添加的模型")
-    # 同一 base_url + key 视为同一提供商：已有模型不重复创建
+    # 同一 connection 下已有模型不重复创建
     existing = {
         p.model
-        for p in state.config.providers
-        if p.base_url == src.base_url and p.api_key == src.api_key
+        for p in cfg.providers
+        if (conn is not None and p.connection_id == conn.id)
+        or (conn is None and p.base_url == src.base_url and p.api_key == src.api_key)
     }
-    used_ids = {p.id for p in state.config.providers}
+    used_ids = {p.id for p in cfg.providers}
     base_data = src.dict()
     group = payload.group if payload.group is not None else src.group
     created = []
@@ -1141,7 +1340,8 @@ def clone_provider_models(mid: str, payload: CloneModelsPayload, request: Reques
             }
         )
         item = ProviderConfig.parse_obj(data)
-        state.config.providers.append(item)
+        attach_model(cfg, item, connection=conn)
+        cfg.providers.append(item)
         existing.add(name)
         created.append(_masked_provider(item))
     if created:
@@ -1153,38 +1353,86 @@ def clone_provider_models(mid: str, payload: CloneModelsPayload, request: Reques
 def update_provider_model(mid: str, payload: ProviderPayload, request: Request):
     _require_admin(request)
     state = request.app.state.flyai
-    item = _require_item(_find_provider(state.config, mid))
-    data = _masked_provider(item)
-    merged = {
-        "id": item.id,
-        "type": payload.type or item.type,
-        "base_url": payload.base_url if payload.base_url else item.base_url,
-        "api_key": _credit_key(payload.api_key, item.api_key),
-        "model": payload.model if payload.model else item.model,
-        "group": payload.group if payload.group is not None else item.group,
-        "codex_masquerade": (
+    cfg = state.config
+    ensure_connections(cfg)
+    item = _require_item(_find_provider(cfg, mid))
+    cur = find_connection(cfg, item.connection_id)
+
+    target_conn = None
+    if payload.connection_id:
+        target_conn = find_connection(cfg, payload.connection_id)
+        if target_conn is None:
+            raise HTTPException(404, "提供商不存在")
+    else:
+        # 兼容旧接口：仍允许在模型编辑里改凭据（会查找/新建提供商并迁移模型）
+        kind = (payload.type or (cur.type if cur else item.type)).strip() or "openai"
+        base_url = payload.base_url or (cur.base_url if cur else item.base_url)
+        cur_key = cur.api_key if cur else item.api_key
+        api_key = _credit_key(payload.api_key, cur_key)
+        deveco_account = (
+            payload.deveco_account
+            if payload.deveco_account is not None
+            else (cur.deveco_account if cur else item.deveco_account)
+        )
+        codex = (
             payload.codex_masquerade
             if payload.codex_masquerade is not None
-            else item.codex_masquerade
-        ),
+            else (cur.codex_masquerade if cur else item.codex_masquerade)
+        )
+        identity = connection_identity(kind, base_url, api_key, deveco_account)
+        same_as_cur = (
+            cur is not None
+            and connection_identity(
+                cur.type, cur.base_url, cur.api_key, cur.deveco_account
+            ) == identity
+            and bool(codex) == bool(cur.codex_masquerade)
+        )
+        if same_as_cur:
+            target_conn = cur
+        else:
+            target_conn = find_connection_by_identity(cfg, identity)
+            if target_conn is None:
+                target_conn = create_connection(
+                    cfg,
+                    type=kind,
+                    base_url=base_url,
+                    api_key=api_key,
+                    codex_masquerade=bool(codex),
+                    deveco_account=deveco_account,
+                    name=(cur.name if cur else ""),
+                )
+            elif payload.codex_masquerade is not None:
+                update_connection(cfg, target_conn, {"codex_masquerade": bool(codex)})
+
+    merged = {
+        "id": item.id,
+        "connection_id": target_conn.id if target_conn else item.connection_id,
+        "model": payload.model if payload.model else item.model,
+        "group": payload.group if payload.group is not None else item.group,
         "params": payload.params or item.params,
         "thinking_params": payload.thinking_params or item.thinking_params,
         "thinking_off_params": payload.thinking_off_params or item.thinking_off_params,
         "vision": payload.vision,
-        "deveco_account": (
-            payload.deveco_account
-            if payload.deveco_account is not None
-            else item.deveco_account
-        ),
         "owner": item.owner,
         "shared": item.shared,
         "min_level": item.min_level,
         "rate": (payload.rate if payload.rate is not None else item.rate),
         "pricing": _merge_pricing(payload.pricing, item.pricing),
     }
+    # 先保留凭据占位，parse 后统一由 attach_model 以 connection 为准
+    merged.update({
+        "type": target_conn.type if target_conn else item.type,
+        "base_url": target_conn.base_url if target_conn else item.base_url,
+        "api_key": target_conn.api_key if target_conn else item.api_key,
+        "codex_masquerade": target_conn.codex_masquerade if target_conn else item.codex_masquerade,
+        "deveco_account": target_conn.deveco_account if target_conn else item.deveco_account,
+    })
     new_item = ProviderConfig.parse_obj(merged)
-    idx = state.config.providers.index(item)
-    state.config.providers[idx] = new_item
+    if target_conn is not None:
+        attach_model(cfg, new_item, connection=target_conn)
+    idx = cfg.providers.index(item)
+    cfg.providers[idx] = new_item
+    prune_orphan_connections(cfg)
     _persist(state)
     return _masked_provider(new_item)
 
@@ -1193,8 +1441,10 @@ def update_provider_model(mid: str, payload: ProviderPayload, request: Request):
 def delete_provider_model(mid: str, request: Request):
     _require_admin(request)
     state = request.app.state.flyai
-    item = _require_item(_find_provider(state.config, mid))
-    state.config.providers.remove(item)
+    cfg = state.config
+    ensure_connections(cfg)
+    item = _require_item(_find_provider(cfg, mid))
+    remove_provider_model(cfg, item)
     _persist(state)
     return {"ok": True}
 
@@ -1213,15 +1463,21 @@ def set_provider_codex_masquerade(
     """
     _require_admin(request)
     state = request.app.state.flyai
-    item = _require_item(_find_provider(state.config, mid))
-    key = _provider_key(item)
+    cfg = state.config
+    ensure_connections(cfg)
+    item = _require_item(_find_provider(cfg, mid))
     enabled = bool(payload.enabled)
-    updated = 0
-    for p in state.config.providers:
-        if _provider_key(p) != key:
-            continue
-        p.codex_masquerade = enabled
-        updated += 1
+    conn = find_connection(cfg, item.connection_id)
+    if conn is not None:
+        updated = update_connection(cfg, conn, {"codex_masquerade": enabled})
+    else:
+        updated = 0
+        key = _provider_key(item)
+        for p in cfg.providers:
+            if _provider_key(p) != key:
+                continue
+            p.codex_masquerade = enabled
+            updated += 1
     _persist(state)
     return {"ok": True, "enabled": enabled, "updated": updated}
 

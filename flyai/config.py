@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -10,7 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, validator
+from pydantic import BaseModel, model_validator, validator
 
 from .errors import ConfigError
 
@@ -122,8 +123,43 @@ class TokenPricing(BaseModel):
         }
 
 
+CONFIG_VERSION = 2
+
+# 提升到提供商（connection）层的字段：模型条目不再持久化这些字段，
+# 内存中由 connection 展开填充，保持适配器/调用方兼容。
+PROVIDER_CREDENTIAL_FIELDS = (
+    "type",
+    "base_url",
+    "api_key",
+    "codex_masquerade",
+    "deveco_account",
+)
+
+
+class ProviderConnection(BaseModel):
+    """LLM 提供商接入点：同端点同凭据的模型共享一条 connection。"""
+
+    id: str
+    name: str = ""
+    type: Literal["openai", "anthropic", "deveco"] = "openai"
+    base_url: str
+    api_key: str = ""
+    codex_masquerade: bool = False
+    deveco_account: str = ""
+
+    @validator("name")
+    def _normalize_name(cls, v):  # noqa: N805
+        return str(v or "").strip()[:60]
+
+    @validator("base_url")
+    def _normalize_base_url(cls, v):  # noqa: N805
+        return str(v or "").strip()
+
+
 class ProviderConfig(BaseModel):
     id: str
+    # 所属提供商（connection）；空串表示尚未关联（加载时会自动补齐）
+    connection_id: str = ""
     type: Literal["openai", "anthropic", "deveco"] = "openai"
     base_url: str
     api_key: str = ""
@@ -1384,8 +1420,11 @@ class MvuSettings(BaseModel):
 class AppConfig(BaseModel):
     server: ServerSettings = ServerSettings()
     active_provider: str = ""
+    config_version: int = CONFIG_VERSION
     # 旧配置的模型是否已完成「按 base_url + api_key 自动分组」；旧文件无该字段时视为 False
     legacy_grouping_done: bool = False
+    # 提供商接入点（权威凭据）；providers 里的凭据字段在加载时由它展开
+    provider_connections: List[ProviderConnection] = []
     providers: List[ProviderConfig] = []
     tools: ToolSettings = ToolSettings()
     history: HistorySettings = HistorySettings()
@@ -1424,6 +1463,259 @@ class AppConfig(BaseModel):
     mvu: MvuSettings = MvuSettings()
     extensions: ExtensionSettings = ExtensionSettings()
 
+    @model_validator(mode="before")
+    @classmethod
+    def _expand_provider_connections(cls, data):  # noqa: N805
+        """兼容直接 AppConfig.parse_obj(新格式字典)：展开 connection 凭据。"""
+        if isinstance(data, dict):
+            data = dict(data)
+            _resolve_provider_connections(data)
+        return data
+
+
+def connection_identity(
+    kind: str,
+    base_url: str,
+    api_key: str,
+    deveco_account: str = "",
+) -> tuple:
+    """同一提供商的判等键：协议 + 端点 + 凭据（DevEco 用账号 id）。"""
+    return (
+        str(kind or "openai").strip() or "openai",
+        str(base_url or "").strip(),
+        str(api_key or ""),
+        str(deveco_account or ""),
+    )
+
+
+def default_connection_name(identity: tuple) -> str:
+    kind, base_url, _api_key, _account = identity
+    if kind == "deveco":
+        return "华为 DevEco"
+    host = urlparse(base_url).hostname or base_url or "自建提供商"
+    return host[:60]
+
+
+def _unique_connection_name(cfg: AppConfig, base: str) -> str:
+    base = (base or "").strip()[:60] or "自建提供商"
+    used = {c.name for c in cfg.provider_connections}
+    if base not in used:
+        return base
+    index = 2
+    while f"{base} ({index})" in used:
+        index += 1
+    return f"{base} ({index})"
+
+
+def _new_connection_id(cfg: AppConfig, identity: tuple) -> str:
+    raw = "\n".join(identity).encode("utf-8")
+    base = "conn_" + hashlib.sha256(raw).hexdigest()[:10]
+    used = {c.id for c in cfg.provider_connections}
+    candidate = base
+    index = 2
+    while candidate in used:
+        candidate = f"{base}-{index}"
+        index += 1
+    return candidate
+
+
+def find_connection(cfg: AppConfig, connection_id: str) -> Optional[ProviderConnection]:
+    if not connection_id:
+        return None
+    return next((c for c in cfg.provider_connections if c.id == connection_id), None)
+
+
+def find_connection_by_identity(
+    cfg: AppConfig, identity: tuple
+) -> Optional[ProviderConnection]:
+    for c in cfg.provider_connections:
+        if connection_identity(
+            c.type, c.base_url, c.api_key, c.deveco_account
+        ) == identity:
+            return c
+    return None
+
+
+def sync_model_credentials(
+    model: ProviderConfig, conn: ProviderConnection
+) -> ProviderConfig:
+    """把 connection 上的凭据字段同步到模型条目（内存展开）。"""
+    model.connection_id = conn.id
+    model.type = conn.type
+    model.base_url = conn.base_url
+    model.api_key = conn.api_key
+    model.codex_masquerade = conn.codex_masquerade
+    model.deveco_account = conn.deveco_account
+    return model
+
+
+def _models_of_connection(cfg: AppConfig, connection_id: str) -> List[ProviderConfig]:
+    return [p for p in cfg.providers if p.connection_id == connection_id]
+
+
+def create_connection(
+    cfg: AppConfig,
+    *,
+    type: str = "openai",
+    base_url: str = "",
+    api_key: str = "",
+    name: str = "",
+    codex_masquerade: bool = False,
+    deveco_account: str = "",
+    connection_id: str = "",
+) -> ProviderConnection:
+    kind = (type or "openai").strip()
+    if kind not in ("openai", "anthropic", "deveco"):
+        kind = "openai"
+    identity = connection_identity(kind, base_url, api_key, deveco_account)
+    cid = (connection_id or "").strip() or _new_connection_id(cfg, identity)
+    if find_connection(cfg, cid) is not None:
+        cid = _new_connection_id(cfg, identity)
+    conn = ProviderConnection(
+        id=cid,
+        name=(name or "").strip() or _unique_connection_name(
+            cfg, default_connection_name(identity)
+        ),
+        type=kind,
+        base_url=base_url,
+        api_key=api_key,
+        codex_masquerade=bool(codex_masquerade),
+        deveco_account=deveco_account or "",
+    )
+    cfg.provider_connections.append(conn)
+    return conn
+
+
+def ensure_connections(cfg: AppConfig) -> None:
+    """补齐内存中缺失/不一致的 connection 关联（兼容直接构造 AppConfig 的场景）。"""
+    by_id = {c.id: c for c in cfg.provider_connections}
+    for p in cfg.providers:
+        conn = by_id.get(p.connection_id) if p.connection_id else None
+        if conn is None:
+            identity = connection_identity(
+                p.type, p.base_url, p.api_key, p.deveco_account
+            )
+            conn = find_connection_by_identity(cfg, identity)
+            if conn is None:
+                conn = ProviderConnection(
+                    id=_new_connection_id(cfg, identity),
+                    name=_unique_connection_name(
+                        cfg, default_connection_name(identity)
+                    ),
+                    type=identity[0],
+                    base_url=identity[1],
+                    api_key=identity[2],
+                    codex_masquerade=bool(p.codex_masquerade),
+                    deveco_account=identity[3],
+                )
+                cfg.provider_connections.append(conn)
+            by_id[conn.id] = conn
+        else:
+            # connection 是权威来源；codex 旧数据可能只在模型上打开
+            if p.codex_masquerade and not conn.codex_masquerade:
+                conn.codex_masquerade = True
+        sync_model_credentials(p, conn)
+
+
+def attach_model(
+    cfg: AppConfig,
+    model: ProviderConfig,
+    *,
+    connection: Optional[ProviderConnection] = None,
+) -> ProviderConnection:
+    """把模型绑定到指定 connection；未指定时按凭据查找或新建。"""
+    conn = connection
+    if conn is None and model.connection_id:
+        conn = find_connection(cfg, model.connection_id)
+    if conn is None:
+        identity = connection_identity(
+            model.type, model.base_url, model.api_key, model.deveco_account
+        )
+        conn = find_connection_by_identity(cfg, identity)
+        if conn is None:
+            conn = ProviderConnection(
+                id=_new_connection_id(cfg, identity),
+                name=_unique_connection_name(
+                    cfg, default_connection_name(identity)
+                ),
+                type=identity[0],
+                base_url=identity[1],
+                api_key=identity[2],
+                codex_masquerade=bool(model.codex_masquerade),
+                deveco_account=identity[3],
+            )
+            cfg.provider_connections.append(conn)
+    sync_model_credentials(model, conn)
+    return conn
+
+
+def update_connection(
+    cfg: AppConfig, conn: ProviderConnection, changes: dict
+) -> int:
+    """修改 connection 字段并把凭据同步到其下所有模型；返回受影响模型数。"""
+    for key, value in changes.items():
+        if key in ("name", "type", "base_url", "api_key", "codex_masquerade", "deveco_account"):
+            setattr(conn, key, value)
+    affected = _models_of_connection(cfg, conn.id)
+    for p in affected:
+        sync_model_credentials(p, conn)
+    return len(affected)
+
+
+def prune_orphan_connections(
+    cfg: AppConfig, keep_ids: Optional[List[str]] = None
+) -> None:
+    """移除没有任何模型引用的 connection（keep_ids 中的保留）。"""
+    referenced = {p.connection_id for p in cfg.providers}
+    if keep_ids:
+        referenced.update(keep_ids)
+    cfg.provider_connections = [
+        c for c in cfg.provider_connections if c.id in referenced
+    ]
+
+
+def remove_provider_model(cfg: AppConfig, model: ProviderConfig) -> None:
+    if model in cfg.providers:
+        cfg.providers.remove(model)
+    prune_orphan_connections(cfg)
+
+
+def _resolve_provider_connections(data: dict) -> None:
+    """parse 前把 connection 凭据展开到模型字典（只用于内存，不落盘）。"""
+    conns = {
+        c.get("id"): c
+        for c in (data.get("provider_connections") or [])
+        if isinstance(c, dict) and c.get("id")
+    }
+    for p in data.get("providers") or []:
+        if not isinstance(p, dict):
+            continue
+        conn = conns.get(p.get("connection_id"))
+        if conn is None:
+            continue
+        p["type"] = conn.get("type") or "openai"
+        p["base_url"] = conn.get("base_url") or ""
+        p["api_key"] = conn.get("api_key") or ""
+        p["codex_masquerade"] = bool(conn.get("codex_masquerade"))
+        p["deveco_account"] = conn.get("deveco_account") or ""
+
+
+def config_to_dict(cfg: AppConfig) -> dict:
+    """序列化为持久化结构（v2）：凭据只留在 provider_connections。"""
+    ensure_connections(cfg)
+    data = cfg.dict()
+    data["config_version"] = CONFIG_VERSION
+    data["provider_connections"] = [
+        c.dict() for c in cfg.provider_connections
+    ]
+    slim = []
+    for p in data.get("providers") or []:
+        for key in PROVIDER_CREDENTIAL_FIELDS:
+            p.pop(key, None)
+        slim.append(p)
+    data["providers"] = slim
+    return data
+
 
 def load_config(path: Optional[Path] = None) -> AppConfig:
     """加载配置。文件不存在时尝试从 example 复制，再不存在则返回默认。"""
@@ -1434,13 +1726,25 @@ def load_config(path: Optional[Path] = None) -> AppConfig:
         with open(cfg_path, "r", encoding="utf-8") as f:
             data = json.load(f)
         migrated = _migrate_config_data(data)
+        _resolve_provider_connections(data)
         cfg = AppConfig.parse_obj(data)
         if migrated:
-            # 一次性迁移：把自动分组结果与标记落盘，避免下次启动重新分组
+            # 一次性迁移：把新结构落盘（旧格式先备份），避免下次启动重复迁移
+            _backup_legacy_config(cfg_path)
             save_config(cfg, cfg_path)
         return cfg
     except Exception as exc:  # JSON 或校验失败给出友好错误
         raise ConfigError(f"配置加载失败: {cfg_path}: {exc}") from exc
+
+
+def _backup_legacy_config(cfg_path: Path) -> None:
+    """v1 → v2 迁移前备份旧配置；已存在则不覆盖。"""
+    backup = cfg_path.with_suffix(".json.v1.bak")
+    try:
+        if cfg_path.exists() and not backup.exists():
+            shutil.copyfile(cfg_path, backup)
+    except OSError:
+        pass
 
 
 def save_config(cfg: AppConfig, path: Optional[Path] = None) -> Path:
@@ -1448,7 +1752,7 @@ def save_config(cfg: AppConfig, path: Optional[Path] = None) -> Path:
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = cfg_path.with_suffix(".json.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(cfg.dict(), f, ensure_ascii=False, indent=2)
+        json.dump(config_to_dict(cfg), f, ensure_ascii=False, indent=2)
     # 原子替换，避免写一半损坏
     os.replace(tmp, cfg_path)
     return cfg_path
@@ -1506,7 +1810,86 @@ def _migrate_config_data(data: dict) -> bool:
     for key in ("base_url", "model", "api_key"):
         ig.pop(key, None)
 
+    if _migrate_provider_connections(data):
+        changed = True
+
     return changed
+
+
+def _migrate_provider_connections(data: dict) -> bool:
+    """v1 → v2：把模型条目上重复的凭据字段提升为 provider_connections。
+
+    按 (type, base_url, api_key, deveco_account) 合并同提供商模型；模型 ID、
+    分组、共享/等级/计费保持不变；codex_masquerade 取组内任一为真即真。
+    幂等：config_version >= 2 直接跳过。返回 True 表示做了迁移。
+    """
+    if int(data.get("config_version") or 1) >= CONFIG_VERSION:
+        return False
+    providers = data.get("providers") or []
+    conns = [c for c in (data.get("provider_connections") or []) if isinstance(c, dict)]
+    by_id = {c.get("id"): c for c in conns if c.get("id")}
+    by_identity = {}
+    for c in conns:
+        if not c.get("id"):
+            continue
+        ident = connection_identity(
+            c.get("type"), c.get("base_url"), c.get("api_key"), c.get("deveco_account")
+        )
+        by_identity.setdefault(ident, c)
+    used_ids = set(by_id)
+    used_names = {str(c.get("name") or "") for c in conns}
+
+    def _name_for(ident):
+        base = default_connection_name(ident)
+        if base not in used_names:
+            used_names.add(base)
+            return base
+        index = 2
+        while f"{base} ({index})" in used_names:
+            index += 1
+        name = f"{base} ({index})"
+        used_names.add(name)
+        return name
+
+    for p in providers:
+        if not isinstance(p, dict):
+            continue
+        ident = connection_identity(
+            p.get("type"), p.get("base_url"), p.get("api_key"), p.get("deveco_account")
+        )
+        conn = by_id.get(p.get("connection_id")) if p.get("connection_id") else None
+        if conn is None:
+            conn = by_identity.get(ident)
+        if conn is None:
+            raw = "\n".join(ident).encode("utf-8")
+            base_id = "conn_" + hashlib.sha256(raw).hexdigest()[:10]
+            cid = base_id
+            index = 2
+            while cid in used_ids:
+                cid = f"{base_id}-{index}"
+                index += 1
+            used_ids.add(cid)
+            conn = {
+                "id": cid,
+                "name": _name_for(ident),
+                "type": ident[0],
+                "base_url": ident[1],
+                "api_key": ident[2],
+                "codex_masquerade": bool(p.get("codex_masquerade")),
+                "deveco_account": ident[3],
+            }
+            conns.append(conn)
+            by_id[cid] = conn
+            by_identity[ident] = conn
+        elif p.get("codex_masquerade") and not conn.get("codex_masquerade"):
+            conn["codex_masquerade"] = True
+        p["connection_id"] = conn["id"]
+        for key in PROVIDER_CREDENTIAL_FIELDS:
+            p.pop(key, None)
+
+    data["provider_connections"] = conns
+    data["config_version"] = CONFIG_VERSION
+    return True
 
 
 def _assign_legacy_groups(providers: List[dict]) -> None:
