@@ -1055,19 +1055,18 @@
 
 .providerHead {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding-right: 8px;
+  flex-direction: column;
+  padding: 2px 0 0;
 }
 
 .providerToggle {
-  flex: 1;
+  width: 100%;
   min-width: 0;
   border-radius: 12px;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 12px;
+  padding: 10px 12px 6px;
   border: 0;
   background: transparent;
   color: inherit;
@@ -1079,13 +1078,26 @@
   background: var(--dsw-alias-interactive-bg-select);
 }
 
+.providerHeadText {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.providerActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 8px 8px;
+}
+
 .providerRefresh {
   flex-shrink: 0;
 }
 
 .providerName {
-  flex: 1;
-  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1095,11 +1107,16 @@
 }
 
 .providerMeta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12px;
   color: var(--dsw-alias-label-caption);
 }
 
 .chevron {
+  flex-shrink: 0;
   width: 16px;
   text-align: center;
   color: var(--dsw-alias-label-tertiary);
@@ -1117,34 +1134,27 @@
   background: transparent;
 }
 
+/* 模型条目：信息一行、操作一行，避免窄面板里名称被按钮挤成竖排 */
+.modelItem {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.modelItem .itemActions {
+  justify-content: flex-start;
+}
+
 /* 窄屏：操作按钮按两列排布，避免六个按钮挤成一行溢出 */
 @media not all and (min-width: 480px) {
   .itemActions > * {
     flex: 1 1 auto;
     min-width: 0;
   }
-}
 
-/* 窄屏：提供商表头允许换行，避免长 URL 与计数挤爆一行 */
-.providerMeta {
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
-@media not all and (min-width: 768px) {
-  .providerToggle {
-    flex-wrap: wrap;
-  }
-
-  .providerName {
-    flex-basis: 100%;
-  }
-
-  .providerMeta {
-    flex-shrink: 1;
+  .providerActions > * {
+    flex: 1 1 calc(50% - 6px);
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 }
 

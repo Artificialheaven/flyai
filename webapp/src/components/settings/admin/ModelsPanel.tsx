@@ -294,7 +294,7 @@ export const ModelsPanel = () => {
     return (
       <div
         key={provider.id}
-        className={clsx(styles.item, (active || global) && styles.itemActive)}
+        className={clsx(styles.item, styles.modelItem, (active || global) && styles.itemActive)}
       >
         <div className={styles.itemMain}>
           <div className={styles.itemName}>
@@ -526,14 +526,17 @@ export const ModelsPanel = () => {
                         setExpandedProviders((prev) => ({ ...prev, [group.key]: !open }))
                       }
                     >
-                      <span className={styles.providerName}>{displayName}</span>
-                      <span className={styles.providerMeta} title={group.base_url}>
-                        {conn?.name && group.base_url ? `${group.base_url} · ` : ''}
-                        {maskedKey ? `${maskedKey} · ` : ''}
-                        {t('modelsProviderCount', { count: group.models.length })}
+                      <span className={styles.providerHeadText}>
+                        <span className={styles.providerName}>{displayName}</span>
+                        <span className={styles.providerMeta} title={group.base_url}>
+                          {conn?.name && group.base_url ? `${group.base_url} · ` : ''}
+                          {maskedKey ? `${maskedKey} · ` : ''}
+                          {t('modelsProviderCount', { count: group.models.length })}
+                        </span>
                       </span>
                       <span className={styles.chevron}>{open ? '▾' : '▸'}</span>
                     </button>
+                    <div className={styles.providerActions}>
                     {conn && !isDeveco ? (
                       <Button
                         size="s"
@@ -573,6 +576,7 @@ export const ModelsPanel = () => {
                     >
                       {t('modelsRefetch')}
                     </Button>
+                    </div>
                   </div>
                   {open ? (
                     <div className={styles.providerModels}>
@@ -600,7 +604,11 @@ export const ModelsPanel = () => {
           {imageModels.map((model) => (
             <div
               key={model.id}
-              className={clsx(styles.item, model.id === activeImageModelId && styles.itemActive)}
+              className={clsx(
+                styles.item,
+                styles.modelItem,
+                model.id === activeImageModelId && styles.itemActive
+              )}
             >
               <div className={styles.itemMain}>
                 <div className={styles.itemName}>
