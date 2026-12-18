@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       version_code:
-        description: "POC versionCode（默认 23）"
+        description: "POC versionCode（默认 24）"
         required: false
-        default: "23"
+        default: "24"
       version_name:
-        description: "POC versionName（默认 1.11.0）"
+        description: "POC versionName（默认 1.12.0）"
         required: false
-        default: "1.11.0"
+        default: "1.12.0"
       overlay_only:
         description: "只生成 overlay + 清单（日常代码更新选 true）；本次含 Android 原生代码，默认 false"
         required: false
@@ -35,13 +35,13 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # push 到 main 默认只出 overlay（不编译 APK、不发 Release）；手动触发按输入
-  OVERLAY_ONLY: ${{ github.event_name != 'workflow_dispatch' && 'true' || inputs.overlay_only }}
-  POC_VERSION_CODE: ${{ inputs.version_code || '23' }}
-  POC_VERSION_NAME: ${{ inputs.version_name || '1.11.0' }}
+  # main 分支 push 只出 overlay（不编译 APK、不发 Release）；tag 触发构建完整 APK 并发布 Release；手动触发按输入
+  OVERLAY_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.overlay_only || (github.event_name == 'push' && github.ref_type == 'branch') }}
+  POC_VERSION_CODE: ${{ inputs.version_code || '24' }}
+  POC_VERSION_NAME: ${{ inputs.version_name || '1.12.0' }}
   POC_OVERLAY_VERSION: ${{ github.run_number }}
   # tag 触发时沿用推送的 tag（Release 与之一致）；其余情况按版本+run_number 生成
-  POC_TAG: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) && github.ref_name || format('poc-v{0}-{1}', inputs.version_name || '1.11.0', github.run_number) }}
+  POC_TAG: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) && github.ref_name || format('poc-v{0}-{1}', inputs.version_name || '1.12.0', github.run_number) }}
 
 jobs:
   build:
@@ -163,7 +163,7 @@ jobs:
       - name: Generate OTA overlay and signed manifest
         env:
           POC_OTA_SIGNING_KEY: ${{ secrets.POC_OTA_SIGNING_KEY }}
-          OVERLAY_ONLY: ${{ github.event_name != 'workflow_dispatch' && 'true' || inputs.overlay_only }}
+          OVERLAY_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.overlay_only || (github.event_name == 'push' && github.ref_type == 'branch') }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -216,7 +216,7 @@ jobs:
       - name: Write job summary
         if: always()
         env:
-          OVERLAY_ONLY: ${{ github.event_name != 'workflow_dispatch' && 'true' || inputs.overlay_only }}
+          OVERLAY_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.overlay_only || (github.event_name == 'push' && github.ref_type == 'branch') }}
         run: |
           APK=$(ls release/FlyAI-POC-arm64-v*.apk 2>/dev/null | head -1 || true)
           OVERLAY=$(ls release/poc-overlay-*.tar.gz 2>/dev/null | head -1 || true)
