@@ -543,14 +543,14 @@ export const StatusPanelInline = ({
     !(autoAppend || always) ||
     !options?.htmlEnabled ||
     (!hasData(statData) && !hasAuthor) ||
-    !panels?.length
+    (!panels?.length && !hasAuthor)
   ) {
     return null
   }
   return (
     <div className={styles.inline}>
       <PanelBody
-        panels={panels}
+        panels={panels ?? []}
         statData={statData}
         options={options}
         scripts={scripts}

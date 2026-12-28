@@ -59,6 +59,16 @@ describe('adaptAuthorSource', () => {
     const source = 'const top = 1; top.addEventListener;'
     expect(adaptAuthorSource(source)).toBe(source)
   })
+
+  it('逗号声明里的 top 被字符串切到另一片时也不改写', () => {
+    const source =
+      "const a = 1, top = el('div', 'x');\n" +
+      "top.appendChild(el('span', 'y'));\n" +
+      'window.top.document;'
+    const out = adaptAuthorSource(source)
+    expect(out).toContain("top.appendChild(el('span', 'y'))")
+    expect(out).toContain('window.__FLYAI_HOST__.document')
+  })
 })
 
 describe('adaptHtmlScripts', () => {

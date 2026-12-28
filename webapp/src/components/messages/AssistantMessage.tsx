@@ -267,7 +267,11 @@ export const AssistantMessage = memo(function AssistantMessage({
               onOpen={setViewerImage}
             />
           ))}
-      {renderCards && !streaming && !refused && stPanels?.length && !embeddedPanel ? (
+      {renderCards &&
+      !streaming &&
+      !refused &&
+      (stPanels?.length || hasAuthorScripts) &&
+      !embeddedPanel ? (
         <StatusPanelInline
           panels={stPanels}
           scripts={stScripts}

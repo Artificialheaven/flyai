@@ -323,6 +323,18 @@ export const adaptAuthorSource = (source: string): string => {
   }
   flush()
 
+  // 局部变量声明判定必须覆盖整段脚本：字符串/注释会把代码切成多片，
+  // 若按单片刻判定，`const a=1, top=el('div'); ... top.appendChild(...)` 的
+  // 后半片看不到声明，裸 top 会被误改写成宿主代理。
+  const codeOnly = parts.filter((part) => part.code).map((part) => part.text).join('\n')
+  const declaresLocal = [
+    /\b(?:var|let|const|function)\s+(?:[\w$]+\s*)?\b(?:top|parent)\b/,
+    /\b(?:var|let|const)\s+[^;\n]*?\b(?:top|parent)\s*=(?![=>])/,
+    /\{[^}]*\b(?:top|parent)\b[^}]*\}\s*=/,
+    /\bfunction\s*(?:[\w$]+\s*)?\([^)]*\b(?:top|parent)\b/,
+    /(?:^|[^\w$.])\([^)]*\b(?:top|parent)\b[^)]*\)\s*=>/,
+  ].some((pattern) => pattern.test(codeOnly))
+
   const rewrite = (text: string): string => {
     let out = text
     // window.top / window.parent / self.top / globalThis.parent（含可选链与空白）
@@ -331,8 +343,7 @@ export const adaptAuthorSource = (source: string): string => {
       'window.__FLYAI_HOST__'
     )
     // 裸 top / parent：仅当脚本没有自己声明同名变量时改写。
-    const declares = /\b(?:var|let|const|function)\s+(?:top|parent)\b/.test(text)
-    if (!declares) {
+    if (!declaresLocal) {
       out = out.replace(
         /(^|[^\w$.])(?:top|parent)\s*(?=[.[\]]|$)/g,
         '$1window.__FLYAI_HOST__'
