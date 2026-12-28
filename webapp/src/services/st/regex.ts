@@ -269,6 +269,18 @@ const expandReplacement = (
   return out
 }
 
+/**
+ * 整页 HTML 应用的替换串里常内嵌 <script>；脚本源码中的 `$'`、`$&`、`$1`
+ * 等属于 JS 字面量，不能被 `String.replace` 的 `$` 替换语义吞掉或扩展。
+ * 在展开前把 script 体内的每个 `$` 转义成 `$$`，展开后逐字还原。
+ */
+const escapeScriptDollars = (template: string): string =>
+  template.replace(
+    /(<script\b[^>]*>)([\s\S]*?)(<\/script\s*>)/gi,
+    (_all, open: string, body: string, close: string) =>
+      open + body.split('$').join('$$') + close
+  )
+
 const applyOne = (
   text: string,
   script: CompiledRegexScript,
@@ -276,6 +288,7 @@ const applyOne = (
 ): string => {
   // 每次替换都重置 lastIndex，避免带 g/y 的正则跨行残留状态
   script.regex.lastIndex = 0
+  const template = escapeScriptDollars(script.replace)
   return text.replace(
     script.regex,
     (
@@ -295,7 +308,7 @@ const applyOne = (
         item === undefined || item === null ? undefined : String(item)
       )
       const replacement = expandReplacement(
-        script.replace,
+        template,
         match,
         groups,
         named,

@@ -99,6 +99,19 @@ describe('applyRegexScripts', () => {
     expect(applyRegexScripts('a', scripts, { placement: 2, depth: 4 })).toBe('a')
   })
 
+  it('HTML 替换串内嵌脚本里的 $ 字面量不被展开，脚本外仍按 JS 语义', () => {
+    const scripts = compile([
+      {
+        findRegex: '<X/>',
+        replaceString:
+          "<div>$&</div><script>const c = '\$'; const k = x !== '\$' && y;</script>",
+      },
+    ])
+    const out = applyRegexScripts('<p><X/></p>', scripts, { placement: 2 })
+    expect(out).toContain('<div><X/></div>')
+    expect(out).toContain("const c = '$'; const k = x !== '$' && y;")
+  })
+
   it('展开 $1/$&/$<name>/$$', () => {
     const scripts = compile([
       {
