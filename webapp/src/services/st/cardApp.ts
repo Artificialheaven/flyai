@@ -116,6 +116,10 @@ export type CardAppChatMessage = {
   name?: string
   text: string
   statData?: Record<string, unknown> | null
+  /** MVU 信封里除 stat_data 外的可选楼层变量；宿主快照可能提供 */
+  displayData?: Record<string, unknown> | null
+  deltaData?: Record<string, unknown> | null
+  initializedLorebooks?: Record<string, unknown> | null
   /** 酒馆 message.extra：卡内 createChatMessages 写入，刷新后读回 */
   extra?: Record<string, unknown> | null
 }
@@ -555,16 +559,28 @@ export const buildCardAppShim = (
         item.extra && typeof item.extra === 'object' ? (item.extra as Record<string, unknown>) : {},
       variables:
         item.statData && typeof item.statData === 'object'
-          ? { stat_data: item.statData }
+          ? {
+              stat_data: item.statData,
+              ...(item.displayData && typeof item.displayData === 'object'
+                ? { display_data: item.displayData }
+                : {}),
+              ...(item.deltaData && typeof item.deltaData === 'object'
+                ? { delta_data: item.deltaData }
+                : {}),
+              ...(item.initializedLorebooks &&
+              typeof item.initializedLorebooks === 'object'
+                ? { initialized_lorebooks: item.initializedLorebooks }
+                : {}),
+            }
           : undefined,
     }))
   return `${ST_CORE_SOURCE}
 (function(){
   var MESSAGE = ${escapeForScript(message)};
   var VARIABLES = JSON.parse(${escapeForScript(state.serialized)});
-  var GLOBAL_VARIABLES = ${escapeForScript(JSON.stringify(
+  var GLOBAL_VARIABLES = JSON.parse(${escapeForScript(JSON.stringify(
     globalVariables && typeof globalVariables === 'object' ? globalVariables : {}
-  ))};
+  ))});
   var CHAT_METADATA = JSON.parse(${escapeForScript(JSON.stringify(
     chat?.metadata && typeof chat.metadata === 'object' ? chat.metadata : {}
   ))});
@@ -658,14 +674,70 @@ export const buildCardAppShim = (
   // 角色卡自带世界书名（CC extensions.world）；条目在 CHARACTER_FIELDS.table
   var CHAR_WORLD_NAME = '';
   var MVU_EVENTS = {
+    // 上游历史拼写是 initiailized，必须保持该常量值；旧本地值作为兼容别名继续广播。
+    VARIABLE_INITIALIZED: 'mag_variable_initiailized',
+    VARIABLE_INITIALIZED_LEGACY: 'mag_variable_initialized',
     VARIABLE_UPDATE_STARTED: 'mag_variable_update_started',
     VARIABLE_UPDATE_ENDED: 'mag_variable_update_ended',
     VARIABLE_UPDATE_AVAILABLE: 'mag_variable_update_available',
     COMMAND_PARSED: 'mag_command_parsed',
-    COMMAND_EXECUTED: 'mag_command_executed'
+    COMMAND_EXECUTED: 'mag_command_executed',
+    BEFORE_MESSAGE_UPDATE: 'mag_before_message_update',
+    SINGLE_VARIABLE_UPDATED: 'mag_variable_updated'
   };
+  var MVU_SCHEMA = null;
+  function isPlainObject(value){
+    return !!value && typeof value === 'object' && !Array.isArray(value);
+  }
+  function emptyMvuData(){
+    return { stat_data: {}, display_data: {}, delta_data: {}, initialized_lorebooks: {} };
+  }
+  function normalizeMvuEnvelope(value){
+    if (!isPlainObject(value)) return { stat_data: {} };
+    if (isPlainObject(value.stat_data)) return clone(value);
+    return { stat_data: clone(value) };
+  }
+  function toMvuData(value){
+    var env = normalizeMvuEnvelope(value);
+    var out = clone(env);
+    if (!isPlainObject(out.stat_data)) out.stat_data = {};
+    if (!isPlainObject(out.display_data)) out.display_data = {};
+    if (!isPlainObject(out.delta_data)) out.delta_data = {};
+    if (!isPlainObject(out.initialized_lorebooks)) out.initialized_lorebooks = {};
+    return out;
+  }
   function clone(value){
     try { return JSON.parse(JSON.stringify(value)); } catch (e) { return { stat_data: {} }; }
+  }
+  function validateMvuStatData(value){
+    if (!MVU_SCHEMA || !isPlainObject(value)) return value;
+    try {
+      if (typeof MVU_SCHEMA.safeParse === 'function') {
+        var result = MVU_SCHEMA.safeParse(value);
+        if (result && result.success) {
+          return isPlainObject(result.data) ? clone(result.data) : value;
+        }
+        if (result && result.success === false && typeof console !== 'undefined' && console.warn) {
+          try { console.warn('flyai-mvu-schema-validation-failed', result.error || ''); } catch (e) {}
+        }
+      } else if (typeof MVU_SCHEMA.parse === 'function') {
+        var parsed = MVU_SCHEMA.parse(value);
+        return isPlainObject(parsed) ? clone(parsed) : value;
+      }
+    } catch (e) {
+      if (typeof console !== 'undefined' && console.warn) {
+        try { console.warn('flyai-mvu-schema-validation-failed', e); } catch (ignore) {}
+      }
+    }
+    return value;
+  }
+  var mvuInitialized = false;
+  function ensureMvuInitialized(){
+    if (mvuInitialized) return;
+    mvuInitialized = true;
+    var data = toMvuData(VARIABLES);
+    emit(MVU_EVENTS.VARIABLE_INITIALIZED, clone(data));
+    emit(MVU_EVENTS.VARIABLE_INITIALIZED_LEGACY, clone(data));
   }
   // 沙箱读不到真实 localStorage。这里用会话 chatMetadata 的保留键做持久化：
   // 刷新/重开同一会话后恢复，键不与其他卡的 metadata 混用。
@@ -862,9 +934,8 @@ export const buildCardAppShim = (
   // 应用宿主下发的权威变量快照（只读路径；写入路径是乐观更新 + 宿主回发校正）
   function applyVariables(next){
     if (!next || typeof next !== 'object') return;
-    var normalized = (next.stat_data && typeof next.stat_data === 'object')
-      ? next
-      : { stat_data: next };
+    var before = clone(VARIABLES);
+    var normalized = normalizeMvuEnvelope(next);
     var text;
     try { text = JSON.stringify(normalized); } catch (e) { return; }
     if (typeof text !== 'string') return;
@@ -872,7 +943,9 @@ export const buildCardAppShim = (
     try { current = JSON.stringify(VARIABLES); } catch (e) { current = ''; }
     if (text === current) return;
     VARIABLES = clone(normalized);
-    emit(MVU_EVENTS.VARIABLE_UPDATE_ENDED, clone(VARIABLES));
+    emit(MVU_EVENTS.VARIABLE_UPDATE_STARTED, clone(before));
+    emit(MVU_EVENTS.VARIABLE_UPDATE_ENDED, clone(VARIABLES), before);
+    emit(MVU_EVENTS.SINGLE_VARIABLE_UPDATED, null, null, null, clone(VARIABLES.stat_data || {}));
   }
 
   // 写入意图统一经宿主逐次确认：携带自增 id，宿主回结果时 resolve/reject，超时 30s。
@@ -1191,6 +1264,72 @@ export const buildCardAppShim = (
         Object.prototype.hasOwnProperty.call(stat, name)) return stat[name];
     return undefined;
   }
+  // 非聊天/消息的作用域各用独立存储，避免 global/preset/character 读写串到 chat。
+  var SCOPE_VARIABLES = {
+    character: {},
+    preset: {},
+    extension: {},
+    script: {}
+  };
+  (function seedScopeVariables(){
+    try {
+      if (CHARACTER_FIELDS && CHARACTER_FIELDS.variables && typeof CHARACTER_FIELDS.variables === 'object') {
+        SCOPE_VARIABLES.character = clone(CHARACTER_FIELDS.variables);
+      }
+    } catch (e) {}
+  })();
+  function effectiveScopeVariables(type){
+    if (type === 'global') return GLOBAL_VARIABLES;
+    if (type === 'chat') return statDataOf(VARIABLES);
+    if (Object.prototype.hasOwnProperty.call(SCOPE_VARIABLES, type)) return SCOPE_VARIABLES[type];
+    return null;
+  }
+  function resolveChatMessageIndex(id){
+    if (!CHAT.length) return -1;
+    if (id === 'latest' || id === 'last' || id === undefined || id === null || id === '') {
+      return CHAT.length - 1;
+    }
+    if (id === 'last_user') {
+      for (var u = CHAT.length - 1; u >= 0; u -= 1) {
+        if (CHAT[u] && CHAT[u].is_user) return u;
+      }
+      return CHAT.length - 1;
+    }
+    if (id === 'last_char') {
+      for (var c = CHAT.length - 1; c >= 0; c -= 1) {
+        if (CHAT[c] && !CHAT[c].is_user) return c;
+      }
+      return CHAT.length - 1;
+    }
+    var n = Number(id);
+    if (!isFinite(n)) return -1;
+    if (n < 0) n = CHAT.length + n;
+    if (n !== Math.floor(n) || n < 0 || n >= CHAT.length) return -1;
+    return n;
+  }
+  function chatMessageMvuData(index){
+    var item = CHAT[index];
+    if (!item) return emptyMvuData();
+    if (Array.isArray(item.variables) && item.variables.length) {
+      var swipe = typeof item.swipe_id === 'number' ? item.swipe_id : 0;
+      if (swipe < 0 || swipe >= item.variables.length) swipe = 0;
+      return toMvuData(item.variables[swipe]);
+    }
+    if (item.variables && typeof item.variables === 'object') return toMvuData(item.variables);
+    return emptyMvuData();
+  }
+  function messageScopeMvuData(option){
+    // 独立渲染（没有聊天镜像）时当前消息快照就是唯一消息变量。
+    var hasId = option && option.message_id !== undefined && option.message_id !== null;
+    if (!CHAT.length) {
+      if (!hasId || option.message_id === 'latest' || option.message_id === -1 || option.message_id === 0) {
+        return toMvuData(VARIABLES);
+      }
+      return emptyMvuData();
+    }
+    var index = resolveChatMessageIndex(hasId ? option.message_id : 'latest');
+    return chatMessageMvuData(index);
+  }
   window.getChatMessages = getChatMessages;
   window.createChatMessages = createChatMessages;
   window.getChatHistoryDetail = getChatHistoryDetail;
@@ -1203,6 +1342,7 @@ export const buildCardAppShim = (
     for (var i = 0; i < list.length; i += 1) {
       var change = list[i] || {};
       var id = Number(change.message_id);
+      if (isFinite(id) && id < 0) id = CHAT.length + id;
       if (!isFinite(id) || id < 0 || id >= CHAT.length) continue;
       var target = CHAT[id];
       if (!target) continue;
@@ -1225,9 +1365,24 @@ export const buildCardAppShim = (
         target.variables = [clone(change.data)];
         patch.data = clone(change.data);
       }
-      if (change.extra && typeof change.extra === 'object') target.extra = clone(change.extra);
-      if (Array.isArray(change.swipes)) target.swipes = clone(change.swipes);
-      if (typeof change.swipe_id === 'number') target.swipe_id = change.swipe_id;
+      if (change.extra && typeof change.extra === 'object') {
+        target.extra = clone(change.extra);
+        patch.extra = clone(change.extra);
+      }
+      if (Array.isArray(change.swipes)) {
+        target.swipes = clone(change.swipes);
+        // 后端 StMessagePatch 暂无 swipes 字段；带在 patch 里，未来后端支持时可直接生效。
+        patch.swipes = clone(change.swipes);
+      }
+      if (typeof change.swipe_id === 'number') {
+        target.swipe_id = change.swipe_id;
+        patch.swipe_id = change.swipe_id;
+        if (Array.isArray(target.swipes) && target.swipes[change.swipe_id] != null) {
+          target.mes = String(target.swipes[change.swipe_id]);
+          patch.message = target.mes;
+          if (id === CHAT.length - 1) CURRENT_MESSAGE = target.mes;
+        }
+      }
       if (patch.id && Object.keys(patch).length > 1) patches.push(patch);
     }
     emit(window.tavern_events.MESSAGE_UPDATED, window.getLastMessageId());
@@ -1236,6 +1391,8 @@ export const buildCardAppShim = (
     }
     return Promise.resolve();
   };
+  // 后端没有批量按消息 id 删除/旋转消息的接口（只有按锚点撤回整轮），
+  // 这里保留本地镜像行为，不调用不存在的路由；未持久化由宿主下次刷新覆盖。
   window.deleteChatMessages = function(ids, options){
     var list = (Array.isArray(ids) ? ids : [ids]).map(Number).filter(function(id){
       return isFinite(id) && id >= 0 && id < CHAT.length;
@@ -1276,34 +1433,126 @@ export const buildCardAppShim = (
     });
   };
   window.getPresetNames = function(){ return []; };
-  window.getAllVariables = function(){ return clone(VARIABLES); };
+  window.getAllVariables = function(){
+    var out = {};
+    var parts = [GLOBAL_VARIABLES, SCOPE_VARIABLES.character, VARIABLES];
+    for (var i = 0; i < CHAT.length; i += 1) {
+      var data = chatMessageMvuData(i);
+      // 空信封不参与合并，避免把前面的值覆盖成 {}。
+      if (data && Object.keys(data.stat_data || {}).length) parts.push(data);
+    }
+    for (var j = 0; j < parts.length; j += 1) {
+      if (parts[j] && typeof parts[j] === 'object') out = STCORE.merge(out, parts[j], true);
+    }
+    return out;
+  };
   window.getVariables = function(options){
     var type = options && options.type ? String(options.type) : 'chat';
-    if (type === 'chat' || type === 'message') return clone(VARIABLES);
+    if (type === 'message') return clone(messageScopeMvuData(options));
+    if (type === 'chat') return clone(VARIABLES);
+    var scope = effectiveScopeVariables(type);
+    if (scope) return clone(scope);
     return {};
   };
+  function writeScopedVariables(type, value, overwrite, options){
+    if (!CAP_WRITE) { readOnly(); return false; }
+    var incoming = value && typeof value === 'object' ? clone(value) : {};
+    if (type === 'chat') {
+      if (overwrite) return replaceChatVariables(incoming);
+      var currentChat = clone(statDataOf(VARIABLES));
+      var patchChat = statDataOf(incoming);
+      var mergedChat = STCORE.merge(currentChat, patchChat, true);
+      requestVars('replace', clone(mergedChat), { stat_data: mergedChat });
+      return mergedChat;
+    }
+    if (type === 'message') {
+      var index = resolveChatMessageIndex(
+        options && options.message_id !== undefined ? options.message_id : 'latest'
+      );
+      if (index < 0) return false;
+      var targetMsg = CHAT[index];
+      var normalized = normalizeMvuEnvelope(incoming);
+      targetMsg.variables = [clone(normalized)];
+      if (targetMsg.id) {
+        requestMessagePatch([{ id: String(targetMsg.id), data: clone(normalized) }]).catch(function(){});
+      }
+      return clone(normalized);
+    }
+    var target = effectiveScopeVariables(type);
+    if (!target) return false;
+    var flat = isPlainObject(incoming.stat_data) && type !== 'character' ? incoming.stat_data : incoming;
+    if (overwrite) {
+      if (type === 'global') GLOBAL_VARIABLES = clone(flat);
+      else SCOPE_VARIABLES[type] = clone(flat);
+    } else {
+      var merged = STCORE.merge(target, flat, true);
+      if (type === 'global') GLOBAL_VARIABLES = merged;
+      else SCOPE_VARIABLES[type] = merged;
+    }
+    if (type === 'global') {
+      try {
+        HOST.postMessage({ v: CARD_APP_PROTOCOL_VERSION, type: CARD_MSG_GLOBAL_VARS, variables: clone(GLOBAL_VARIABLES) }, '*');
+      } catch (e) {}
+    }
+    return clone(effectiveScopeVariables(type) || {});
+  }
   window.getChatVariable = function(key){ return chatVariableValue(key); };
   window.setChatVariable = CAP_WRITE
     ? function(key, value){ return writeChatVariable(key, value); }
     : function(){ readOnly(); return false; };
   window.setVariables = CAP_WRITE
-    ? function(next){ return replaceChatVariables(next); }
+    ? function(next, options){
+        var type = options && options.type ? String(options.type) : 'chat';
+        if (type === 'chat' || !options || !options.type) return replaceChatVariables(next);
+        return writeScopedVariables(type, next, true, options);
+      }
     : function(){ readOnly(); return false; };
+  window.replaceVariables = window.setVariables;
   window.insertVariables = CAP_WRITE
-    ? function(next){ return mergeChatVariables(next, false); }
+    ? function(next, options){
+        var type = options && options.type ? String(options.type) : 'chat';
+        if (type === 'chat' || !options || !options.type) return mergeChatVariables(next, false);
+        return writeScopedVariables(type, next, false, options);
+      }
     : function(){ readOnly(); return false; };
   window.insertOrAssignVariables = CAP_WRITE
-    ? function(next){ return mergeChatVariables(next, true); }
+    ? function(next, options){
+        var type = options && options.type ? String(options.type) : 'chat';
+        if (type === 'chat' || !options || !options.type) return mergeChatVariables(next, true);
+        return writeScopedVariables(type, next, false, options);
+      }
     : function(){ readOnly(); return false; };
   window.deleteVariable = CAP_WRITE
-    ? function(key){ return deleteChatVariable(key); }
+    ? function(key, options){
+        var type = options && options.type ? String(options.type) : 'chat';
+        if (type === 'chat' || !options || !options.type) return deleteChatVariable(key);
+        if (type === 'message') return { variables: clone(messageScopeMvuData(options)), delete_occurred: false };
+        var scope = effectiveScopeVariables(type);
+        if (!scope) return { variables: {}, delete_occurred: false };
+        var existed = STCORE.deletePath(scope, String(key));
+        if (type === 'global') {
+          try {
+            HOST.postMessage({ v: CARD_APP_PROTOCOL_VERSION, type: CARD_MSG_GLOBAL_VARS, variables: clone(GLOBAL_VARIABLES) }, '*');
+          } catch (e) {}
+        }
+        return { variables: clone(scope), delete_occurred: existed };
+      }
     : function(){ readOnly(); return false; };
   window.getGlobalVariables = function(){ return clone(GLOBAL_VARIABLES); };
-  window.setGlobalVariable = function(key, value){
+  window.setGlobalVariable = CAP_WRITE
+    ? function(key, value){
+        GLOBAL_VARIABLES[String(key)] = value;
+        try {
+          HOST.postMessage({ v: CARD_APP_PROTOCOL_VERSION, type: CARD_MSG_GLOBAL_VARS, variables: clone(GLOBAL_VARIABLES) }, '*');
+        } catch (e) {}
+        return Promise.resolve(true);
+      }
+    : function(){ readOnly(); return false; };
+  window.replaceGlobalVariables = function(value){
     if (!CAP_WRITE) { readOnly(); return false; }
-    GLOBAL_VARIABLES[String(key)] = value;
+    GLOBAL_VARIABLES = value && typeof value === 'object' ? clone(value) : {};
     try {
-      parent.postMessage({ v: CARD_APP_PROTOCOL_VERSION, type: CARD_MSG_GLOBAL_VARS, variables: clone(GLOBAL_VARIABLES) }, '*');
+      HOST.postMessage({ v: CARD_APP_PROTOCOL_VERSION, type: CARD_MSG_GLOBAL_VARS, variables: clone(GLOBAL_VARIABLES) }, '*');
     } catch (e) {}
     return Promise.resolve(true);
   };
@@ -1696,18 +1945,75 @@ export const buildCardAppShim = (
 
   window.Mvu = {
     events: MVU_EVENTS,
-    getMvuData: function(){
-      var stat = VARIABLES && VARIABLES.stat_data;
-      return {
-        stat_data: clone(stat && typeof stat === 'object' ? stat : {}),
-        display_data: {},
-        delta_data: {}
-      };
+    getMvuData: function(option){
+      var type = option && option.type ? String(option.type) : 'chat';
+      if (type === 'message') return clone(messageScopeMvuData(option));
+      if (type === 'global') return toMvuData({ stat_data: clone(GLOBAL_VARIABLES) });
+      if (type === 'character') return { stat_data: clone(SCOPE_VARIABLES.character) };
+      return toMvuData(VARIABLES);
     },
+    getCurrentMvuData: function(){ return toMvuData(VARIABLES); },
+    replaceCurrentMvuData: function(data){ return window.Mvu.replaceMvuData(data, { type: 'chat' }); },
     replaceMvuData: CAP_WRITE
-      ? function(data){
-          var normalized = normalizeVariables(data) || { stat_data: {} };
-          return requestVars('replace', statDataOf(normalized), normalized);
+      ? function(data, option){
+          var type = option && option.type ? String(option.type) : 'chat';
+          var normalized = toMvuData(data);
+          normalized.stat_data = validateMvuStatData(normalized.stat_data);
+          if (type === 'global' || type === 'character' || type === 'preset' ||
+              type === 'extension' || type === 'script') {
+            var beforeScope = type === 'global'
+              ? { stat_data: clone(GLOBAL_VARIABLES) }
+              : { stat_data: clone(SCOPE_VARIABLES[type] || {}) };
+            emit(MVU_EVENTS.VARIABLE_UPDATE_STARTED, beforeScope);
+            if (type === 'global') {
+              GLOBAL_VARIABLES = clone(normalized.stat_data);
+              try {
+                HOST.postMessage({
+                  v: CARD_APP_PROTOCOL_VERSION,
+                  type: CARD_MSG_GLOBAL_VARS,
+                  variables: clone(GLOBAL_VARIABLES)
+                }, '*');
+              } catch (e) {}
+            } else {
+              SCOPE_VARIABLES[type] = clone(normalized.stat_data);
+            }
+            emit(MVU_EVENTS.VARIABLE_UPDATE_ENDED, clone(normalized), beforeScope);
+            emit(MVU_EVENTS.SINGLE_VARIABLE_UPDATED, null, null, null, clone(normalized.stat_data));
+            return Promise.resolve();
+          }
+          if (type === 'message') {
+            var index = CHAT.length
+              ? resolveChatMessageIndex(option && option.message_id !== undefined ? option.message_id : 'latest')
+              : (option && (option.message_id === undefined || option.message_id === 'latest' ||
+                option.message_id === -1 || option.message_id === 0) ? 0 : -1);
+            if (index < 0) return Promise.reject(new Error('message-not-found'));
+            var beforeMsg = CHAT.length ? chatMessageMvuData(index) : toMvuData(VARIABLES);
+            emit(MVU_EVENTS.VARIABLE_UPDATE_STARTED, clone(beforeMsg));
+            emit(MVU_EVENTS.BEFORE_MESSAGE_UPDATE, index, clone(CHAT[index] || {}), clone(beforeMsg));
+            if (CHAT.length) {
+              if (!CHAT[index]) return Promise.reject(new Error('message-not-found'));
+              CHAT[index].variables = [clone(normalized)];
+              var backendId = String(CHAT[index].id || '');
+              var pending = backendId
+                ? requestMessagePatch([{ id: backendId, data: clone(normalized) }])
+                : Promise.resolve();
+              emit(MVU_EVENTS.VARIABLE_UPDATE_ENDED, clone(normalized), beforeMsg);
+              emit(MVU_EVENTS.SINGLE_VARIABLE_UPDATED, null, null, null, clone(normalized.stat_data));
+              return pending.then(function(){ return undefined; });
+            }
+            // 独立渲染（无聊天镜像）时当前消息即唯一消息。
+            VARIABLES = clone(normalized);
+            emit(MVU_EVENTS.VARIABLE_UPDATE_ENDED, clone(normalized), beforeMsg);
+            var standalone = requestVars('replace', statDataOf(normalized), normalized);
+            emit(MVU_EVENTS.SINGLE_VARIABLE_UPDATED, null, null, null, clone(normalized.stat_data));
+            return standalone;
+          }
+          var before = toMvuData(VARIABLES);
+          emit(MVU_EVENTS.VARIABLE_UPDATE_STARTED, before);
+          var result = requestVars('replace', statDataOf(normalized), normalized);
+          emit(MVU_EVENTS.VARIABLE_UPDATE_ENDED, clone(normalized), before);
+          emit(MVU_EVENTS.SINGLE_VARIABLE_UPDATED, null, null, null, clone(normalized.stat_data));
+          return result;
         }
       : function(){
           readOnly();
@@ -1717,13 +2023,39 @@ export const buildCardAppShim = (
       ? function(data){
           var normalized = normalizeVariables(data);
           if (!normalized) return false;
+          normalized = toMvuData(normalized);
+          normalized.stat_data = validateMvuStatData(normalized.stat_data);
           requestVars('replace', statDataOf(normalized), normalized);
           return true;
         }
       : function(){
           readOnly();
           return false;
-        }
+        },
+    parseMessage: function(message, oldData){
+      var before = toMvuData(oldData);
+      var next = STCORE.parseMvuMessage(message, oldData, validateMvuStatData);
+      next = toMvuData(next);
+      emit(MVU_EVENTS.COMMAND_PARSED, clone(next), clone(before), clone(STCORE._lastParsedCommands || []));
+      return next;
+    },
+    invokeExtraModelWithStrategy: function(){
+      return Promise.resolve(null);
+    },
+    isDuringExtraAnalysis: function(){ return false; }
+  };
+  window.registerMvuSchema = function(schema){
+    MVU_SCHEMA = schema;
+    window.__FLYAI_MVU_SCHEMA__ = schema;
+    try {
+      var current = normalizeMvuEnvelope(VARIABLES);
+      var validated = validateMvuStatData(current.stat_data);
+      if (JSON.stringify(validated) !== JSON.stringify(current.stat_data)) {
+        current.stat_data = validated;
+        VARIABLES = current;
+      }
+    } catch (e) {}
+    return true;
   };
 
   // FlyAI 扩展：角色副本白名单字段写回；能力关闭时提示只读。
@@ -1802,6 +2134,26 @@ export const buildCardAppShim = (
   function chatMessageFrom(raw, index){
     var role = String(raw && raw.role || 'assistant');
     if (role !== 'user' && role !== 'system') role = 'assistant';
+    var stat = raw && raw.statData && typeof raw.statData === 'object'
+      ? raw.statData
+      : (raw && raw.stat_data && typeof raw.stat_data === 'object' ? raw.stat_data : null);
+    var display = raw && raw.displayData && typeof raw.displayData === 'object'
+      ? raw.displayData
+      : (raw && raw.display_data && typeof raw.display_data === 'object' ? raw.display_data : null);
+    var delta = raw && raw.deltaData && typeof raw.deltaData === 'object'
+      ? raw.deltaData
+      : (raw && raw.delta_data && typeof raw.delta_data === 'object' ? raw.delta_data : null);
+    var initLore = raw && raw.initializedLorebooks && typeof raw.initializedLorebooks === 'object'
+      ? raw.initializedLorebooks
+      : (raw && raw.initialized_lorebooks && typeof raw.initialized_lorebooks === 'object'
+        ? raw.initialized_lorebooks : null);
+    var envelope = null;
+    if (stat) {
+      envelope = { stat_data: clone(stat) };
+      if (display) envelope.display_data = clone(display);
+      if (delta) envelope.delta_data = clone(delta);
+      if (initLore) envelope.initialized_lorebooks = clone(initLore);
+    }
     return {
       message_id: index,
       id: raw && raw.id ? String(raw.id) : '',
@@ -1809,13 +2161,13 @@ export const buildCardAppShim = (
       is_user: role === 'user',
       is_system: role === 'system',
       mes: String(raw && raw.text != null ? raw.text : ''),
-      swipe_id: 0,
+      swipe_id: typeof (raw && raw.swipeId) === 'number'
+        ? raw.swipeId
+        : (typeof (raw && raw.swipe_id) === 'number' ? raw.swipe_id : 0),
       extra: raw && raw.extra && typeof raw.extra === 'object' ? clone(raw.extra) : {},
       swipe_info: Array.isArray(raw && raw.swipe_info) ? clone(raw.swipe_info) : [],
       // ST 的消息变量按 swipe 下标存放：variables[swipe_id] 是整份变量信封。
-      variables: raw && raw.statData && typeof raw.statData === 'object'
-        ? [{ stat_data: raw.statData }]
-        : undefined
+      variables: envelope ? [envelope] : undefined
     };
   }
   function applyChatUpdate(list){
@@ -1848,12 +2200,19 @@ export const buildCardAppShim = (
             Array.isArray(next[j].swipe_info)) {
           cur.swipe_info = next[j].swipe_info;
         }
-        // 宿主只提供 stat_data，无法还原卡写入的完整变量信封
+        // 宿主只提供 stat_data 时，无法还原卡写入的完整变量信封
         // （schema / initialized_lorebooks）。卡刚建立的楼层必须保留原信封，
-        // 否则开场校验会误判为“1 楼已有其他变量记录”。
+        // 否则开场校验会误判为“1 楼已有其他变量记录”；宿主若带来
+        // display_data/delta_data/initialized_lorebooks 则视为完整新快照。
         var nextVars = next[j].variables;
-        var keepEnvelope = cur.variables && cur.variables[0] &&
-          !(nextVars && nextVars[0] && nextVars[0].schema);
+        var nextEnv = nextVars && nextVars[0];
+        var nextHasRich = !!nextEnv && (
+          nextEnv.schema !== undefined ||
+          (nextEnv.initialized_lorebooks && Object.keys(nextEnv.initialized_lorebooks).length > 0) ||
+          (nextEnv.display_data && Object.keys(nextEnv.display_data).length > 0) ||
+          (nextEnv.delta_data && Object.keys(nextEnv.delta_data).length > 0)
+        );
+        var keepEnvelope = cur.variables && cur.variables[0] && !nextHasRich;
         if (!keepEnvelope) cur.variables = nextVars;
       } else {
         CHAT[j] = next[j];
@@ -2009,8 +2368,70 @@ export const buildCardAppShim = (
     if (data.ok) item.resolve(String(data.text || ''));
     else item.reject(new Error(String(data.error || 'generate-failed')));
   }
+  // 卡内临时提示词：filter 是函数无法跨 postMessage；保留在沙箱侧，
+  // 生成开始时求值后把通过的条目同步给宿主（其余标记 remove）。
+  var injectedPromptRegistry = {};
+  var injectedPromptOrder = [];
+  function serializePrompt(prompt){
+    if (!prompt || typeof prompt !== 'object') return null;
+    var out = {};
+    for (var key in prompt) {
+      if (!Object.prototype.hasOwnProperty.call(prompt, key)) continue;
+      if (key === 'filter' || typeof prompt[key] === 'function') continue;
+      out[key] = clone(prompt[key]);
+    }
+    return out;
+  }
+  function evaluatePromptFilter(prompt){
+    if (!prompt || typeof prompt !== 'object') return false;
+    if (typeof prompt.filter !== 'function') return true;
+    try {
+      var ok = prompt.filter({
+        id: prompt.id,
+        position: prompt.position,
+        depth: prompt.depth,
+        role: prompt.role,
+        content: prompt.content,
+        prompt: clone(serializePrompt(prompt) || {})
+      });
+      return !!ok;
+    } catch (e) {
+      try { console.error(e); } catch (ignore) {}
+      return false;
+    }
+  }
+  function activeInjectedPrompts(removedIds){
+    var list = [];
+    for (var i = 0; i < injectedPromptOrder.length; i += 1) {
+      var id = injectedPromptOrder[i];
+      var prompt = injectedPromptRegistry[id];
+      if (!prompt) continue;
+      if (evaluatePromptFilter(prompt)) {
+        var serialized = serializePrompt(prompt);
+        if (serialized) list.push(serialized);
+      } else if (removedIds && removedIds.indexOf(id) < 0) {
+        removedIds.push(id);
+      }
+    }
+    return list;
+  }
+  function syncInjectedPrompts(removedIds){
+    try {
+      HOST.postMessage({
+        v: VERSION,
+        type: INJECT_PROMPTS_EVENT,
+        prompts: activeInjectedPrompts(removedIds || []),
+        remove: removedIds || []
+      }, '*');
+    } catch (e) {}
+  }
   function uninjectPrompts(ids){
     var list = Array.isArray(ids) ? ids.map(String) : [];
+    for (var i = 0; i < list.length; i += 1) {
+      delete injectedPromptRegistry[list[i]];
+      var pos = injectedPromptOrder.indexOf(list[i]);
+      if (pos >= 0) injectedPromptOrder.splice(pos, 1);
+    }
     try {
       HOST.postMessage({
         v: VERSION, type: INJECT_PROMPTS_EVENT, prompts: [], remove: list
@@ -2018,14 +2439,20 @@ export const buildCardAppShim = (
     } catch (e) {}
   }
   function injectPrompts(prompts, options){
-    var list = Array.isArray(prompts) ? clone(prompts) : [];
-    try {
-      HOST.postMessage({
-        v: VERSION, type: INJECT_PROMPTS_EVENT, prompts: list, remove: []
-      }, '*');
-    } catch (e) {}
+    var list = Array.isArray(prompts) ? prompts : [];
+    var ids = [];
+    for (var i = 0; i < list.length; i += 1) {
+      var prompt = list[i];
+      if (!prompt || typeof prompt !== 'object') continue;
+      var id = String(prompt.id || ('inject-' + (injectedPromptOrder.length + 1)));
+      if (!Object.prototype.hasOwnProperty.call(injectedPromptRegistry, id)) {
+        injectedPromptOrder.push(id);
+      }
+      injectedPromptRegistry[id] = prompt;
+      ids.push(id);
+    }
+    syncInjectedPrompts();
     var deleted = false;
-    var ids = list.map(function(p){ return String((p && p.id) || ''); }).filter(Boolean);
     function uninject(){
       if (deleted) return;
       deleted = true;
@@ -2038,6 +2465,17 @@ export const buildCardAppShim = (
     }
     return { uninject: uninject };
   }
+  // 生成前重新求值 filter：只把当前通过的条件提示词同步给宿主。
+  try {
+    var GENERATION_TRIGGERS = [
+      window.tavern_events.GENERATION_STARTED,
+      window.iframe_events.GENERATION_STARTED,
+      window.tavern_events.GENERATION_AFTER_COMMANDS
+    ];
+    for (var gi = 0; gi < GENERATION_TRIGGERS.length; gi += 1) {
+      on(GENERATION_TRIGGERS[gi], function(){ syncInjectedPrompts(); }, false, false);
+    }
+  } catch (e) {}
   window.injectPrompts = injectPrompts;
   window.uninjectPrompts = uninjectPrompts;
 
@@ -2470,6 +2908,7 @@ export const buildCardAppShim = (
       saveSettingsDebounced: function(){},
       saveChat: saveChat,
       generate: generateFromComposer,
+      Mvu: window.Mvu,
       variables: clone(VARIABLES),
       chat: CHAT,
       chatMetadata: CHAT_METADATA,
@@ -2541,12 +2980,12 @@ export const buildCardAppShim = (
   helper.getPresetNames = window.getPresetNames;
   helper.getChatWorldbookName = window.getChatWorldbookName;
   var HELPER_SHARED = [
-    'getLastMessage', 'setVariables', 'insertVariables', 'insertOrAssignVariables',
+    'getLastMessage', 'setVariables', 'replaceVariables', 'insertVariables', 'insertOrAssignVariables',
     'deleteVariable', 'getWorldbookNames', 'getCharWorldbookNames',
     'getGlobalWorldbookNames', 'getWorldbook', 'updateWorldbookWith',
     'replaceWorldbook', 'getCharName', 'getCurrentCharName', 'getCharAvatar',
     'getCurrentPersonaName', 'getCurrentPersonaId', 'retrieveDisplayedMessage',
-    'injectPrompts', 'uninjectPrompts'
+    'injectPrompts', 'uninjectPrompts', 'getPresetNames'
   ];
   for (var hi = 0; hi < HELPER_SHARED.length; hi += 1) {
     var helperName = HELPER_SHARED[hi];
@@ -2554,6 +2993,12 @@ export const buildCardAppShim = (
   }
   window.TavernHelper = helper;
   window.tavernHelper = helper;
+  ST_CONTEXT.Mvu = window.Mvu;
+  ST_CONTEXT.TavernHelper = helper;
+  if (typeof window.generate !== 'function') {
+    window.generate = function(type, options){ return generateFromComposer(type, options); };
+  }
+  if (typeof helper.generate !== 'function') helper.generate = window.generate;
 
   // 外链统一交给新窗口，避免 iframe 自己被导航走
   document.addEventListener('click', function(e){
@@ -3127,13 +3572,14 @@ export const buildCardAppShim = (
       try { new ResizeObserver(report).observe(document.body); } catch (e) {}
     }
     ready();
+    try { setTimeout(function(){ ensureMvuInitialized(); }, 0); } catch (e) {}
   }
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', setup);
   } else {
     setup();
   }
-  window.addEventListener('load', function(){ report(); ready(); });
+  window.addEventListener('load', function(){ report(); ready(); ensureMvuInitialized(); });
   var ticks = 0;
   var timer = setInterval(function(){ report(); if (++ticks > 10) clearInterval(timer); }, 500);
 })();`

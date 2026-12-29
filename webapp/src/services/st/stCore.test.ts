@@ -46,6 +46,25 @@ const loadCore = () => {
         save?: (data: unknown) => void
       }
     ) => boolean
+    messageData: (raw: Record<string, unknown>) => Record<string, unknown>
+    chatMessage: (
+      raw: Record<string, unknown>,
+      index: number,
+      opts?: Record<string, unknown>,
+      includeSwipes?: boolean
+    ) => Record<string, unknown>
+    getChatMessages: (
+      chat: Array<Record<string, unknown>>,
+      range: unknown,
+      options?: Record<string, unknown>,
+      opts?: Record<string, unknown>
+    ) => Array<Record<string, unknown>>
+    parseMvuMessage: (
+      message: unknown,
+      oldData: unknown,
+      validate?: (value: Record<string, unknown>) => Record<string, unknown>
+    ) => Record<string, unknown>
+    toMvuData: (value: unknown) => Record<string, unknown>
   }
 }
 
@@ -166,5 +185,107 @@ describe('installIndexedDbShim', () => {
     }
     await tick()
     expect(value).toBeUndefined()
+  })
+})
+
+describe('MVU 消息信封与解析', () => {
+  it('messageData 保留 stat_data/display_data/delta_data/initialized_lorebooks', () => {
+    const ST = loadCore()
+    expect(
+      ST.messageData({
+        statData: { hp: 1 },
+        displayData: { 状态: '中毒' },
+        deltaData: { hp: { old: 2, new: 1 } },
+        initializedLorebooks: { 书: ['条目'] },
+      })
+    ).toEqual({
+      stat_data: { hp: 1 },
+      display_data: { 状态: '中毒' },
+      delta_data: { hp: { old: 2, new: 1 } },
+      initialized_lorebooks: { 书: ['条目'] },
+    })
+    // ST variables 数组按 swipe_id 取当前页
+    expect(
+      ST.messageData({
+        swipe_id: 1,
+        variables: [
+          { stat_data: { hp: 1 } },
+          { stat_data: { hp: 2 }, display_data: { d: 1 } },
+        ],
+      })
+    ).toEqual({ stat_data: { hp: 2 }, display_data: { d: 1 } })
+    // 显式 data 优先
+    expect(ST.messageData({ data: { stat_data: { x: 1 } }, statData: { x: 9 } })).toEqual({
+      stat_data: { x: 1 },
+    })
+  })
+
+  it('getChatMessages 的 data 带 display/delta，负数范围仍可用', () => {
+    const ST = loadCore()
+    const chat = [
+      {
+        role: 'user',
+        mes: '问',
+        statData: { hp: 1 },
+        displayData: { 提示: '旧' },
+      },
+      {
+        role: 'assistant',
+        mes: '答',
+        statData: { hp: 2 },
+        deltaData: { hp: { old: 1, new: 2 } },
+        extra: { marker: 1 },
+      },
+    ]
+    const list = ST.getChatMessages(chat, '-2--1', {}, { charName: '甲', userName: '我' })
+    expect(list.map((item) => item.message)).toEqual(['问', '答'])
+    expect(list[0].data).toEqual({ stat_data: { hp: 1 }, display_data: { 提示: '旧' } })
+    expect(list[1].data).toEqual({
+      stat_data: { hp: 2 },
+      delta_data: { hp: { old: 1, new: 2 } },
+    })
+    expect(list[1].extra).toEqual({ marker: 1 })
+  })
+
+  it('parseMvuMessage 同时解析 JSONPatch 与 _.set/_.add/_.assign/_.remove', () => {
+    const ST = loadCore()
+    const before = {
+      stat_data: { hp: 1, bag: ['剑'], obj: { a: 1 }, drop: true },
+      display_data: { 提示: '保留' },
+      delta_data: {},
+      initialized_lorebooks: { 书: [] },
+    }
+    const next = ST.parseMvuMessage(
+      '<JSONPatch>[{"op":"replace","path":"/stat_data/hp","value":2}]</JSONPatch>' +
+        "\n_.set('stat_data.obj.b', 3)" +
+        "\n_.add('stat_data.bag', '盾')" +
+        "\n_.assign('stat_data.obj', { c: 4 })" +
+        "\n_.remove('stat_data.drop')",
+      before
+    )
+    expect(next.stat_data).toEqual({
+      hp: 2,
+      bag: ['剑', '盾'],
+      obj: { a: 1, b: 3, c: 4 },
+    })
+    expect(next.display_data).toEqual({ 提示: '保留' })
+    expect(next.initialized_lorebooks).toEqual({ 书: [] })
+    expect((before as { stat_data: Record<string, unknown> }).stat_data.hp).toBe(1)
+  })
+
+  it('toMvuData 补齐缺失的 MVU 字段', () => {
+    const ST = loadCore()
+    expect(ST.toMvuData({ stat_data: { hp: 1 } })).toEqual({
+      stat_data: { hp: 1 },
+      display_data: {},
+      delta_data: {},
+      initialized_lorebooks: {},
+    })
+    expect(ST.toMvuData({ hp: 1 })).toEqual({
+      stat_data: { hp: 1 },
+      display_data: {},
+      delta_data: {},
+      initialized_lorebooks: {},
+    })
   })
 })

@@ -90,7 +90,19 @@ export const renderPendingMessage = async (
   globalVars: Record<string, unknown>
 ): Promise<PendingRender> => {
   const raw = message.rawContent || ''
-  const template = session.st?.template
+  // 后端新增的字段（如 [InitialVariables] 的 initial / vars.initial）按可选透传；
+  // chat/types 里的旧类型尚未声明时用结构化类型读取，避免阻塞并行后端改造。
+  const template = session.st?.template as
+    | {
+        output_enabled?: boolean
+        initial?: Record<string, unknown>
+        vars?: {
+          local?: Record<string, unknown>
+          message?: Record<string, Record<string, unknown>>
+          initial?: Record<string, unknown>
+        }
+      }
+    | undefined
   const scopes = {
     message: {
       ...(template?.vars?.message?.[message.id] || {}),
@@ -98,6 +110,7 @@ export const renderPendingMessage = async (
     },
     local: template?.vars?.local || {},
     global: globalVars,
+    initial: template?.initial || template?.vars?.initial || {},
   }
   const chat = session.messages.map((item, index) => ({
     index,
@@ -113,9 +126,11 @@ export const renderPendingMessage = async (
     .map((segment, index) => ({ segment, index }))
     .filter((item) => !item.segment.literal)
     .map((item) => ({ id: `${message.id}#${item.index}`, text: item.segment.text }))
+  const initial = template?.initial || template?.vars?.initial || {}
   const result = await runTemplateCells(cells.length ? cells : [{ id: message.id, text: '' }], {
     messageId: message.id,
     scopes,
+    initial,
     readonly: {
       stat_data: message.statData || session.st?.mvu?.stat_data || {},
     },
@@ -127,6 +142,7 @@ export const renderPendingMessage = async (
       .filter((member) => !member.is_user)
       .map((member) => ({ name: member.name })),
     chat,
+    worldbook: session.st?.write_context?.worldbook ?? undefined,
   })
   if (result.errors.length > 0) {
     // 渲染失败不提交：保留原文（含模板代码），下次刷新会重试；
@@ -137,7 +153,7 @@ export const renderPendingMessage = async (
     .map((segment, index) =>
       segment.literal ? segment.text : (result.cells[`${message.id}#${index}`] ?? '')
     )
-    .join('')
+    .join('\n')
   return {
     messageId: message.id,
     content,

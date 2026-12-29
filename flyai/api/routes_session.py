@@ -625,6 +625,50 @@ class StMvuBody(BaseModel):
     thread_id: Optional[str] = None
 
 
+_MVU_ENVELOPE_KEYS = (
+    "stat_data", "display_data", "delta_data", "initialized_lorebooks",
+)
+
+
+def _split_mvu_envelope(data: Dict) -> Dict[str, Any]:
+    """拆分卡内 MVU 写入信封；旧格式（无 stat_data 键）整体视为 stat_data。"""
+    if not isinstance(data, dict):
+        data = {}
+    is_env = isinstance(data.get("stat_data"), dict)
+    if not is_env:
+        keys = set(data.keys())
+        if keys and keys <= set(_MVU_ENVELOPE_KEYS) and any(
+            k in keys for k in ("display_data", "delta_data",
+                                "initialized_lorebooks")
+        ):
+            is_env = True
+    if not is_env:
+        return {
+            "stat_data": copy.deepcopy(data),
+            "display_data": None,
+            "delta_data": None,
+            "initialized_lorebooks": None,
+        }
+    return {
+        "stat_data": (
+            copy.deepcopy(data.get("stat_data"))
+            if isinstance(data.get("stat_data"), dict) else None
+        ),
+        "display_data": (
+            copy.deepcopy(data.get("display_data"))
+            if isinstance(data.get("display_data"), dict) else None
+        ),
+        "delta_data": (
+            copy.deepcopy(data.get("delta_data"))
+            if isinstance(data.get("delta_data"), dict) else None
+        ),
+        "initialized_lorebooks": (
+            copy.deepcopy(data.get("initialized_lorebooks"))
+            if isinstance(data.get("initialized_lorebooks"), dict) else None
+        ),
+    }
+
+
 @router.post("/sessions/{sid}/st/mvu")
 def st_write_mvu(sid: str, body: StMvuBody, request: Request):
     """卡内变量写回：落点为本窗口最后一条可见 AI 消息的 stat_data 快照。"""
@@ -672,15 +716,34 @@ def st_write_mvu(sid: str, body: StMvuBody, request: Request):
             raise HTTPException(400, str(exc))
 
     target = _st_last_assistant(t)
+    before = (getattr(target, "stat_data", None)
+              if target is not None else None)
+    if not isinstance(before, dict):
+        before = (s.mvu or {}).get("stat_data") or {}
+    delta, display = st_mvu.build_delta_data(before, new_state)
+    mvu_state = dict(s.mvu or {})
+    if not isinstance(mvu_state.get("initialized_lorebooks"), dict):
+        mvu_state["initialized_lorebooks"] = {}
     # 手机/作者脚本可能在没有可见 AI 楼层的窗口写变量（例如新开聊天、
     # 楼层全部隐藏）。此时仍落会话级 s.mvu，保证刷新后能读回。
     if target is not None:
         target.stat_data = copy.deepcopy(new_state)
+        target.display_data = copy.deepcopy(display)
+        target.delta_data = copy.deepcopy(delta)
+        target.initialized_lorebooks = copy.deepcopy(
+            mvu_state["initialized_lorebooks"]
+        )
         versions.sync_active_reply(t, target)
-    s.mvu = dict(s.mvu or {})
-    s.mvu["stat_data"] = copy.deepcopy(new_state)
+    mvu_state["stat_data"] = copy.deepcopy(new_state)
+    mvu_state["display_data"] = copy.deepcopy(display)
+    mvu_state["delta_data"] = copy.deepcopy(delta)
+    s.mvu = mvu_state
     sc.store.save_merged(s)
-    return {"stat_data": new_state}
+    return {
+        "stat_data": new_state,
+        "display_data": display,
+        "delta_data": delta,
+    }
 
 
 class StWorldBody(BaseModel):
@@ -827,15 +890,28 @@ def st_patch_messages(sid: str, body: StMessagesBody, request: Request):
                 raise HTTPException(400, "data 必须是对象")
             if _json_size(change.data) > _ST_MVU_MAX_BYTES:
                 raise HTTPException(413, "变量数据超过 128KB 上限")
-            target.stat_data = copy.deepcopy(
-                change.data.get("stat_data")
-                if isinstance(change.data.get("stat_data"), dict)
-                else change.data
-            )
+            env = _split_mvu_envelope(change.data)
+            if env["stat_data"] is not None:
+                target.stat_data = env["stat_data"]
+            if env["display_data"] is not None:
+                target.display_data = env["display_data"]
+            if env["delta_data"] is not None:
+                target.delta_data = env["delta_data"]
+            if env["initialized_lorebooks"] is not None:
+                target.initialized_lorebooks = env["initialized_lorebooks"]
             # 只有最后一条楼层代表当前状态；改历史楼层不能覆盖会话级变量
             if t.messages and target is t.messages[-1]:
                 s.mvu = dict(getattr(s, "mvu", None) or {})
-                s.mvu["stat_data"] = copy.deepcopy(target.stat_data)
+                if env["stat_data"] is not None:
+                    s.mvu["stat_data"] = copy.deepcopy(env["stat_data"])
+                if env["display_data"] is not None:
+                    s.mvu["display_data"] = copy.deepcopy(env["display_data"])
+                if env["delta_data"] is not None:
+                    s.mvu["delta_data"] = copy.deepcopy(env["delta_data"])
+                if env["initialized_lorebooks"] is not None:
+                    s.mvu["initialized_lorebooks"] = copy.deepcopy(
+                        env["initialized_lorebooks"]
+                    )
         if change.extra is not None:
             if not isinstance(change.extra, dict):
                 raise HTTPException(400, "extra 必须是对象")
@@ -856,18 +932,24 @@ def st_patch_messages(sid: str, body: StMessagesBody, request: Request):
             if _json_size(create.extra) > _ST_MVU_MAX_BYTES:
                 raise HTTPException(413, "extra 超过 128KB 上限")
         stat_data = None
+        display_data = None
+        delta_data = None
+        init_lorebooks = None
         if create.data is not None:
-            stat_data = copy.deepcopy(
-                create.data.get("stat_data")
-                if isinstance(create.data.get("stat_data"), dict)
-                else create.data
-            )
+            env = _split_mvu_envelope(create.data)
+            stat_data = env["stat_data"]
+            display_data = env["display_data"]
+            delta_data = env["delta_data"]
+            init_lorebooks = env["initialized_lorebooks"]
         msg = Message(
             role=role,
             content=str(create.message or ""),
             name=create.name,
             hidden=create.is_hidden,
             stat_data=stat_data,
+            display_data=display_data,
+            delta_data=delta_data,
+            initialized_lorebooks=init_lorebooks,
             st_extra=copy.deepcopy(create.extra) if create.extra is not None else None,
             origin="card",
         )
@@ -877,6 +959,12 @@ def st_patch_messages(sid: str, body: StMessagesBody, request: Request):
         if stat_data is not None:
             s.mvu = dict(getattr(s, "mvu", None) or {})
             s.mvu["stat_data"] = copy.deepcopy(stat_data)
+            if display_data is not None:
+                s.mvu["display_data"] = copy.deepcopy(display_data)
+            if delta_data is not None:
+                s.mvu["delta_data"] = copy.deepcopy(delta_data)
+            if init_lorebooks is not None:
+                s.mvu["initialized_lorebooks"] = copy.deepcopy(init_lorebooks)
         created.append(
             {
                 "id": msg.id,
@@ -1603,6 +1691,24 @@ def session_compress_save_as(sid: str, body: CompressSaveAsBody, request: Reques
     return {"characters": saved}
 
 
+def _mvu_summary(s) -> dict:
+    """会话级 MVU 数据信封（API 响应/session dict 暴露用）。"""
+    state = getattr(s, "mvu", None)
+    if not isinstance(state, dict):
+        state = {}
+    def _d(key):
+        value = state.get(key)
+        return value if isinstance(value, dict) else {}
+    return {
+        "enabled": bool(state.get("enabled")),
+        "initialized": bool(state.get("initialized")),
+        "stat_data": _d("stat_data"),
+        "display_data": _d("display_data"),
+        "delta_data": _d("delta_data"),
+        "initialized_lorebooks": _d("initialized_lorebooks"),
+    }
+
+
 def _st_payload(s, char, lore, user_settings, cfg=None,
                 level: int = 0, is_admin: bool = False,
                 preset_scripts=None) -> dict:
@@ -1746,6 +1852,15 @@ def _st_payload(s, char, lore, user_settings, cfg=None,
             "enabled": bool(flags["mvu"]),
             "stat_data": (
                 (getattr(s, "mvu", None) or {}).get("stat_data") or {}
+            ),
+            "display_data": (
+                (getattr(s, "mvu", None) or {}).get("display_data") or {}
+            ),
+            "delta_data": (
+                (getattr(s, "mvu", None) or {}).get("delta_data") or {}
+            ),
+            "initialized_lorebooks": (
+                (getattr(s, "mvu", None) or {}).get("initialized_lorebooks") or {}
             ),
         },
         "template": template_flags,
@@ -1893,6 +2008,7 @@ def _session_dict(s, with_messages: bool = False, lore=None,
         "galgame_tts": getattr(s, "galgame_tts", None) or {},
         "max_tokens": int(getattr(s, "max_tokens", 0) or 0),
         "disabled_tools": list(getattr(s, "disabled_tools", None) or []),
+        "mvu": _mvu_summary(s),
     }
     if with_messages:
         d["messages"] = [m.to_dict() for m in s.messages]

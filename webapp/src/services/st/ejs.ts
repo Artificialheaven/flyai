@@ -5,7 +5,8 @@
  * - `<% code %>` 语句、`<%= expr %>`（HTML 转义）、`<%- expr %>`（原样）
  * - `<%# comment %>` 注释
  * - `<%_` / `_%>` / `-%>` 空白裁剪
- * - `<#escape-ejs>…</#escape-ejs>` 转义区
+ * - `<%%` 输出字面 `<%`；文本里的 `%%>` 输出字面 `%>`
+ * - `<#escape-ejs>…</#escape-ejs>`（也接受 `<#/escape-ejs>`）转义区
  *
  * 不执行 include / import；输出长度由调用方限额。
  * 模板函数编译为 AsyncFunction，允许卡内模板使用顶层 `await`
@@ -25,17 +26,46 @@ type Segment =
 
 const MAX_TEMPLATE_CHARS = 2 * 1024 * 1024
 
+/** 文本里的 `%%>` 是 EJS 的字面 `%>` 转义。 */
+const decodeText = (value: string): string => value.replace(/%%>/g, '%>')
+
+const pushText = (segments: Segment[], value: string): void => {
+  if (!value) {return}
+  const last = segments[segments.length - 1]
+  if (last && last.kind === 'text') {
+    last.value += value
+  } else {
+    segments.push({ kind: 'text', value })
+  }
+}
+
+const regexStartAllowed = (prevSig: string, prevWord: string): boolean => {
+  if (!prevSig) {return true}
+  if ('(,=:[!&|?{};+-*%^~<>'.includes(prevSig)) {return true}
+  return /^(?:return|typeof|case|in|of|new|delete|void|do|else|yield|await|instanceof)$/.test(
+    prevWord
+  )
+}
+
+/**
+ * 查找代码块的结束 `%>`。跳过字符串、模板字符串（含 `${}` 表达式）、注释与
+ * 正则字面量，避免把 `/%>/`、`"%>"` 里的 `%>` 误判为标签结束。
+ */
 const findClose = (text: string, from: number): number => {
   let quote = ''
   let lineComment = false
   let blockComment = false
+  let regex = false
+  let regexClass = false
+  let prevSig = ''
+  let word = ''
+  // 模板字符串 `${ ... }` 的嵌套花括号深度栈
+  const exprStack: number[] = []
   for (let i = from; i < text.length - 1; i += 1) {
     const ch = text[i]
     const next = text[i + 1]
     if (lineComment) {
-      if (ch === '\n') {
-        lineComment = false
-      }
+      if (ch === '\n') {lineComment = false}
       continue
     }
     if (blockComment) {
@@ -50,9 +80,50 @@ const findClose = (text: string, from: number): number => {
         i += 1
         continue
       }
+      if (quote === '`') {
+        if (ch === '`') {
+          quote = ''
+          prevSig = '`'
+          word = ''
+          continue
+        }
+        if (ch === '$' && next === '{') {
+          exprStack.push(0)
+          quote = ''
+          prevSig = '{'
+          word = ''
+          i += 1
+          continue
+        }
+        continue
+      }
       if (ch === quote) {
         quote = ''
+        prevSig = ch
+        word = ''
       }
+      continue
+    }
+    if (regex) {
+      if (ch === '\\') {
+        i += 1
+        continue
+      }
+      if (ch === '[') {
+        regexClass = true
+        continue
+      }
+      if (ch === ']') {
+        regexClass = false
+        continue
+      }
+      if (ch === '/' && !regexClass) {
+        regex = false
+        prevSig = '/'
+        word = ''
+        continue
+      }
+      if (ch === '\n') {regex = false}
       continue
     }
     if (ch === '/' && next === '/') {
@@ -69,11 +140,62 @@ const findClose = (text: string, from: number): number => {
       quote = ch
       continue
     }
-    if (ch === '%' && next === '>') {
-      return i
+    if (ch === '/' && regexStartAllowed(prevSig, word)) {
+      regex = true
+      regexClass = false
+      word = ''
+      continue
     }
+    if (ch === '%' && next === '>') {return i}
+    if (ch === '{') {
+      if (exprStack.length) {
+        exprStack[exprStack.length - 1] += 1
+      }
+      prevSig = ch
+      word = ''
+      continue
+    }
+    if (ch === '}') {
+      if (exprStack.length) {
+        const depth = exprStack[exprStack.length - 1]
+        if (depth <= 0) {
+          exprStack.pop()
+          quote = '`'
+        } else {
+          exprStack[exprStack.length - 1] = depth - 1
+        }
+      }
+      prevSig = ch
+      word = ''
+      continue
+    }
+    if (/\s/u.test(ch)) {
+      continue
+    }
+    if (/[A-Za-z0-9_$]/.test(ch)) {
+      word += ch
+      prevSig = ch
+      continue
+    }
+    prevSig = ch
+    word = ''
   }
   return -1
+}
+
+const protectEscaped = (template: string): { prepared: string; escapedParts: string[] } => {
+  const escapedParts: string[] = []
+  const protect = (body: string): string => {
+    const index = escapedParts.push(body) - 1
+    return `\u0000EJS_ESCAPE_${index}\u0000`
+  }
+  let prepared = template.replace(
+    /<#escape-ejs>([\s\S]*?)(?:<#\/escape-ejs>|<\/#escape-ejs>)/g,
+    (_m, body: string) => protect(body)
+  )
+  // 未闭合的转义区按到文本末尾处理
+  prepared = prepared.replace(/<#escape-ejs>([\s\S]*)$/g, (_m, body: string) => protect(body))
+  return { prepared, escapedParts }
 }
 
 /** 把模板切成“文本 / 代码 / 输出”段；未闭合标记按错误处理。 */
@@ -85,30 +207,29 @@ export const scanEjs = (template: string): Segment[] => {
     throw new Error('模板超过 2MB 上限')
   }
   // 转义区先替换成哨兵，避免内部 <% 被当成标签
-  const escapedParts: string[] = []
-  const prepared = template.replace(
-    /<#escape-ejs>([\s\S]*?)<\/#escape-ejs>/g,
-    (_m, body: string) => {
-      const index = escapedParts.push(body) - 1
-      return `\u0000EJS_ESCAPE_${index}\u0000`
-    }
-  )
+  const { prepared, escapedParts } = protectEscaped(template)
   const segments: Segment[] = []
   let pos = 0
   while (pos < prepared.length) {
     const start = prepared.indexOf('<%', pos)
     if (start < 0) {
-      segments.push({ kind: 'text', value: prepared.slice(pos) })
+      pushText(segments, decodeText(prepared.slice(pos)))
       break
     }
     if (start > pos) {
-      segments.push({ kind: 'text', value: prepared.slice(pos, start) })
+      pushText(segments, decodeText(prepared.slice(pos, start)))
+    }
+    if (prepared[start + 2] === '%') {
+      // `<%%` 输出字面 `<%`
+      pushText(segments, '<%')
+      pos = start + 3
+      continue
     }
     let cursor = start + 2
     let kind: Segment['kind'] = 'code'
     const mark = prepared[cursor]
     if (mark === '=' || mark === '-' || mark === '#' || mark === '_') {
-      kind = mark === '=' ? 'escaped' : mark === '-' ? 'raw' : mark === '#' ? 'code' : 'code'
+      kind = mark === '=' ? 'escaped' : mark === '-' ? 'raw' : 'code'
       cursor += 1
     }
     const close = findClose(prepared, cursor)
@@ -121,17 +242,15 @@ export const scanEjs = (template: string): Segment[] => {
       trimAfter = prepared[closeAt - 1] as '-' | '_'
       closeAt -= 1
     }
-    let code = prepared.slice(cursor, closeAt)
+    const code = prepared.slice(cursor, closeAt)
     if (mark === '_') {
       const prev = segments[segments.length - 1]
       if (prev && prev.kind === 'text') {
         prev.value = prev.value.replace(/\s+$/u, '')
       }
     }
-    if (kind !== 'code' || mark !== '#') {
-      if (mark === '#') {
-        // 注释：不产生任何输出
-      } else if (kind === 'code') {
+    if (mark !== '#') {
+      if (kind === 'code') {
         segments.push({ kind: 'code', value: code })
       } else if (kind === 'escaped') {
         segments.push({ kind: 'escaped', value: code })
@@ -166,8 +285,11 @@ export const scanEjs = (template: string): Segment[] => {
   )
 }
 
+export type EjsCompiled = (ctx: Record<string, unknown>) => Promise<string>
+
 export type EjsRuntime = {
   render: EjsRender
+  compile: (template: string) => EjsCompiled
 }
 
 /**
@@ -195,10 +317,35 @@ export const createEjsRuntime = (): EjsRuntime => {
       }
     })
 
+  const decodeText = (value: string): string => value.replace(/%%>/g, '%>')
+
+  const pushText = (segments: Array<Record<string, string>>, value: string): void => {
+    if (!value) {return}
+    const last = segments[segments.length - 1]
+    if (last && last.kind === 'text') {
+      last.value += value
+    } else {
+      segments.push({ kind: 'text', value })
+    }
+  }
+
+  const regexStartAllowed = (prevSig: string, prevWord: string): boolean => {
+    if (!prevSig) {return true}
+    if ('(,=:[!&|?{};+-*%^~<>'.includes(prevSig)) {return true}
+    return /^(?:return|typeof|case|in|of|new|delete|void|do|else|yield|await|instanceof)$/.test(
+      prevWord
+    )
+  }
+
   const findClose = (text: string, from: number): number => {
     let quote = ''
     let lineComment = false
     let blockComment = false
+    let regex = false
+    let regexClass = false
+    let prevSig = ''
+    let word = ''
+    const exprStack: number[] = []
     for (let i = from; i < text.length - 1; i += 1) {
       const ch = text[i]
       const next = text[i + 1]
@@ -218,7 +365,50 @@ export const createEjsRuntime = (): EjsRuntime => {
           i += 1
           continue
         }
-        if (ch === quote) {quote = ''}
+        if (quote === '`') {
+          if (ch === '`') {
+            quote = ''
+            prevSig = '`'
+            word = ''
+            continue
+          }
+          if (ch === '$' && next === '{') {
+            exprStack.push(0)
+            quote = ''
+            prevSig = '{'
+            word = ''
+            i += 1
+            continue
+          }
+          continue
+        }
+        if (ch === quote) {
+          quote = ''
+          prevSig = ch
+          word = ''
+        }
+        continue
+      }
+      if (regex) {
+        if (ch === '\\') {
+          i += 1
+          continue
+        }
+        if (ch === '[') {
+          regexClass = true
+          continue
+        }
+        if (ch === ']') {
+          regexClass = false
+          continue
+        }
+        if (ch === '/' && !regexClass) {
+          regex = false
+          prevSig = '/'
+          word = ''
+          continue
+        }
+        if (ch === '\n') {regex = false}
         continue
       }
       if (ch === '/' && next === '/') {
@@ -235,7 +425,45 @@ export const createEjsRuntime = (): EjsRuntime => {
         quote = ch
         continue
       }
+      if (ch === '/' && regexStartAllowed(prevSig, word)) {
+        regex = true
+        regexClass = false
+        word = ''
+        continue
+      }
       if (ch === '%' && next === '>') {return i}
+      if (ch === '{') {
+        if (exprStack.length) {
+          exprStack[exprStack.length - 1] += 1
+        }
+        prevSig = ch
+        word = ''
+        continue
+      }
+      if (ch === '}') {
+        if (exprStack.length) {
+          const depth = exprStack[exprStack.length - 1]
+          if (depth <= 0) {
+            exprStack.pop()
+            quote = '`'
+          } else {
+            exprStack[exprStack.length - 1] = depth - 1
+          }
+        }
+        prevSig = ch
+        word = ''
+        continue
+      }
+      if (/\s/u.test(ch)) {
+        continue
+      }
+      if (/[A-Za-z0-9_$]/.test(ch)) {
+        word += ch
+        prevSig = ch
+        continue
+      }
+      prevSig = ch
+      word = ''
     }
     return -1
   }
@@ -244,22 +472,32 @@ export const createEjsRuntime = (): EjsRuntime => {
     if (typeof template !== 'string') {return []}
     if (template.length > MAX_TEMPLATE) {throw new Error('模板超过 2MB 上限')}
     const escaped: string[] = []
-    const prepared = template.replace(/<#escape-ejs>([\s\S]*?)<\/#escape-ejs>/g, (
-      _m: string,
-      body: string
-    ) => {
+    const protect = (body: string): string => {
       const index = escaped.push(body) - 1
       return `\u0000EJS_ESCAPE_${index}\u0000`
-    })
+    }
+    let prepared = template.replace(
+      /<#escape-ejs>([\s\S]*?)(?:<#\/escape-ejs>|<\/#escape-ejs>)/g,
+      (_m: string, body: string) => protect(body)
+    )
+    prepared = prepared.replace(
+      /<#escape-ejs>([\s\S]*)$/g,
+      (_m: string, body: string) => protect(body)
+    )
     const segments: Array<Record<string, string>> = []
     let pos = 0
     while (pos < prepared.length) {
       const start = prepared.indexOf('<%', pos)
       if (start < 0) {
-        segments.push({ kind: 'text', value: prepared.slice(pos) })
+        pushText(segments, decodeText(prepared.slice(pos)))
         break
       }
-      if (start > pos) {segments.push({ kind: 'text', value: prepared.slice(pos, start) })}
+      if (start > pos) {pushText(segments, decodeText(prepared.slice(pos, start)))}
+      if (prepared[start + 2] === '%') {
+        pushText(segments, '<%')
+        pos = start + 3
+        continue
+      }
       let cursor = start + 2
       const mark = prepared[cursor]
       let kind = 'code'
@@ -302,8 +540,11 @@ export const createEjsRuntime = (): EjsRuntime => {
     )
   }
 
-  const compile = (template: string): ((ctx: Record<string, unknown>) => Promise<string>) => {
-    const lines: string[] = ['var __out = "";']
+  const compile = (template: string): EjsCompiled => {
+    const lines: string[] = [
+      'var __out = "";',
+      'var print = function(){ for (var __pi = 0; __pi < arguments.length; __pi += 1) { __out += String(arguments[__pi] == null ? "" : arguments[__pi]); } return ""; };',
+    ]
     for (const segment of scan(template)) {
       if (segment.kind === 'text') {
         if (segment.value) {lines.push(`__out += ${JSON.stringify(segment.value)};`)}
@@ -316,12 +557,10 @@ export const createEjsRuntime = (): EjsRuntime => {
       }
     }
     lines.push('return __out;')
-    return new AsyncFunction('ctx', `with (ctx) {\n${lines.join('\n')}\n}`) as (
-      ctx: Record<string, unknown>
-    ) => Promise<string>
+    return new AsyncFunction('ctx', `with (ctx) {\n${lines.join('\n')}\n}`) as EjsCompiled
   }
 
-  const cache = new Map<string, (ctx: Record<string, unknown>) => Promise<string>>()
+  const cache = new Map<string, EjsCompiled>()
   const render: EjsRender = async (template, context) => {
     let fn = cache.get(template)
     if (!fn) {
@@ -337,7 +576,7 @@ export const createEjsRuntime = (): EjsRuntime => {
     return out
   }
 
-  return { render }
+  return { render, compile }
 }
 
 /** 嵌进沙箱 iframe 的自包含运行时源码。 */

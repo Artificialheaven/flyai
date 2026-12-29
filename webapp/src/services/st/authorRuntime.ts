@@ -81,6 +81,13 @@ export type AuthorRuntimeMessage = {
   text: string
   name?: string
   statData?: Record<string, unknown>
+  /** MVU 信封其余字段（宿主快照提供时透传；缺省由 shim 补空对象） */
+  displayData?: Record<string, unknown>
+  deltaData?: Record<string, unknown>
+  initializedLorebooks?: Record<string, unknown>
+  /** 酒馆 message 多页问候：swipes 与当前 swipe_id（后端暂未落库） */
+  swipes?: string[]
+  swipeId?: number
   /** 酒馆 message.extra（开场标记等），卡内 getChatMessages 读回 */
   extra?: Record<string, unknown>
   /** 后端消息 id：setChatMessages 落库时定位 */
@@ -220,6 +227,32 @@ export const authorRuntimeMessages = (
   messages: readonly Message[]
 ): AuthorRuntimeMessage[] => {
   const out: AuthorRuntimeMessage[] = []
+  const asObject = (value: unknown): Record<string, unknown> | undefined =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined
+  const mvuFields = (message: object): Partial<AuthorRuntimeMessage> => {
+    const record = message as Record<string, unknown>
+    const extra = asObject(record.stExtra)
+    return {
+      statData: asObject(record.statData ?? record.stat_data),
+      displayData: asObject(
+        record.displayData ?? record.display_data ?? extra?.display_data
+      ),
+      deltaData: asObject(record.deltaData ?? record.delta_data ?? extra?.delta_data),
+      initializedLorebooks: asObject(
+        record.initializedLorebooks ??
+          record.initialized_lorebooks ??
+          extra?.initialized_lorebooks
+      ),
+      ...(Array.isArray(record.swipes)
+        ? { swipes: (record.swipes as unknown[]).map(String) }
+        : {}),
+      ...(typeof (record.swipeId ?? record.swipe_id) === 'number'
+        ? { swipeId: Number(record.swipeId ?? record.swipe_id) }
+        : {}),
+    }
+  }
   // 从尾部倒序收集到 MAX_MESSAGES 条即停：长会话流式更新时避免每次遍历全部历史。
   for (let index = messages.length - 1; index >= 0 && out.length < MAX_MESSAGES; index -= 1) {
     const message = messages[index]
@@ -228,7 +261,7 @@ export const authorRuntimeMessages = (
         id: message.id,
         role: 'user',
         text: message.content.slice(0, MAX_MESSAGE_CHARS),
-        statData: message.statData,
+        ...mvuFields(message),
         extra: message.stExtra,
       })
       continue
@@ -245,7 +278,7 @@ export const authorRuntimeMessages = (
       role: 'assistant',
       text: text.slice(0, MAX_MESSAGE_CHARS),
       name: message.speakerName,
-      statData: message.statData,
+      ...mvuFields(message),
       // 手机把楼层锚点写在 assistant 的 message.extra 里；丢了这个字段，
       // 刷新后 journal 无法 adopt 聊天文件，会一直停在 needsRead。
       extra: message.stExtra,
@@ -748,6 +781,49 @@ const buildShim = ({
   function clone(value){
     try { return JSON.parse(JSON.stringify(value)); } catch (e) { return {}; }
   }
+  function isPlainObject(value){
+    return !!value && typeof value === 'object' && !Array.isArray(value);
+  }
+  function emptyMvuData(){
+    return { stat_data: {}, display_data: {}, delta_data: {}, initialized_lorebooks: {} };
+  }
+  // 把镜像消息（可能是宿主 statData 形状、MvuData 信封或 ST variables 数组）
+  // 统一成楼层变量信封。缺失字段不伪造，toMvuData 再补空对象。
+  function rawMessageMvuData(message){
+    if (!isPlainObject(message)) return {};
+    if (isPlainObject(message.data)) return message.data;
+    if (isPlainObject(message.variables)) return message.variables;
+    if (Array.isArray(message.variables) && message.variables.length) {
+      var swipe = typeof message.swipe_id === 'number' ? message.swipe_id : 0;
+      if (swipe < 0 || swipe >= message.variables.length) swipe = 0;
+      if (isPlainObject(message.variables[swipe])) return message.variables[swipe];
+    }
+    var out = {};
+    if (isPlainObject(message.statData)) out.stat_data = message.statData;
+    else if (isPlainObject(message.stat_data)) out.stat_data = message.stat_data;
+    var display = message.displayData !== undefined ? message.displayData : message.display_data;
+    if (isPlainObject(display)) out.display_data = display;
+    var delta = message.deltaData !== undefined ? message.deltaData : message.delta_data;
+    if (isPlainObject(delta)) out.delta_data = delta;
+    var init = message.initializedLorebooks !== undefined
+      ? message.initializedLorebooks : message.initialized_lorebooks;
+    if (isPlainObject(init)) out.initialized_lorebooks = init;
+    return out;
+  }
+  function rawMessageHasMvu(message){
+    if (!isPlainObject(message)) return false;
+    if (isPlainObject(message.data)) return true;
+    if (isPlainObject(message.variables)) return true;
+    if (Array.isArray(message.variables) && message.variables.length) return true;
+    return isPlainObject(message.statData) || isPlainObject(message.stat_data) ||
+      isPlainObject(message.displayData) || isPlainObject(message.display_data) ||
+      isPlainObject(message.deltaData) || isPlainObject(message.delta_data) ||
+      isPlainObject(message.initializedLorebooks) || isPlainObject(message.initialized_lorebooks);
+  }
+  function messageMvuDataAt(index){
+    if (index < 0 || index >= MESSAGES.length) return emptyMvuData();
+    return toMvuData(rawMessageMvuData(MESSAGES[index]));
+  }
   // ST 形状的聊天镜像：保持对象引用，供 ensureSourceIds / branchKeys 原地写入。
   function ensureChatMirror(){
     var total = MESSAGES.length;
@@ -757,8 +833,12 @@ const buildShim = ({
         : (message.role === 'system' ? 'system' : 'assistant');
       var item = CHAT[i];
       var text = String(message.text == null ? '' : message.text);
-      var stat = message.statData && typeof message.statData === 'object'
-        ? message.statData : null;
+      var envelope = rawMessageHasMvu(message) ? toMvuData(rawMessageMvuData(message)) : null;
+      var swipeId = typeof message.swipeId === 'number' ? message.swipeId
+        : (typeof message.swipe_id === 'number' ? message.swipe_id : 0);
+      var swipes = Array.isArray(message.swipes) && message.swipes.length
+        ? message.swipes.map(String)
+        : [text];
       if (!item) {
         item = CHAT[i] = {
           message_id: i,
@@ -768,10 +848,11 @@ const buildShim = ({
           is_system: role === 'system',
           mes: text,
           message: text,
-          swipe_id: 0,
+          swipe_id: swipeId,
+          swipes: swipes,
           extra: message.extra && typeof message.extra === 'object' ? clone(message.extra) : {},
           swipe_info: [],
-          variables: [{ stat_data: clone(stat || {}) }]
+          variables: envelope ? [envelope] : [{ stat_data: {} }]
         };
       } else {
         item.message_id = i;
@@ -781,6 +862,8 @@ const buildShim = ({
         item.is_system = role === 'system';
         item.mes = text;
         item.message = text;
+        item.swipe_id = swipeId;
+        item.swipes = swipes;
         if (!item.extra || typeof item.extra !== 'object') item.extra = {};
         if (message.extra && typeof message.extra === 'object') {
           // MESSAGES 是当前 iframe 的权威状态；setChatMessages 可能改写已有
@@ -788,7 +871,7 @@ const buildShim = ({
           item.extra = clone(message.extra);
         }
         if (!Array.isArray(item.swipe_info)) item.swipe_info = [];
-        if (stat) item.variables = [{ stat_data: clone(stat) }];
+        if (envelope) item.variables = [envelope];
       }
     }
     if (CHAT.length > total) CHAT.splice(total);
@@ -970,21 +1053,55 @@ const buildShim = ({
   window.tavern_events = STCORE.tavernEvents;
   window.iframe_events = STCORE.iframeEvents;
   var MVU_EVENTS = {
-    VARIABLE_INITIALIZED: 'mag_variable_initialized',
+    // 上游 exported.mvu.d.ts 的历史拼写就是 initiailized；旧的本地拼写作为别名兼容。
+    VARIABLE_INITIALIZED: 'mag_variable_initiailized',
+    VARIABLE_INITIALIZED_LEGACY: 'mag_variable_initialized',
     VARIABLE_UPDATE_STARTED: 'mag_variable_update_started',
     COMMAND_PARSED: 'mag_command_parsed',
     VARIABLE_UPDATE_ENDED: 'mag_variable_update_ended',
     BEFORE_MESSAGE_UPDATE: 'mag_before_message_update',
-    SINGLE_VARIABLE_UPDATED: 'mag_variable_updated'
+    SINGLE_VARIABLE_UPDATED: 'mag_variable_updated',
+    VARIABLE_UPDATE_AVAILABLE: 'mag_variable_update_available',
+    COMMAND_EXECUTED: 'mag_command_executed'
   };
+  var MVU_SCHEMA = null;
+  var extraAnalysisDepth = 0;
+  var mvuInitialized = false;
+  // 非 chat 作用域各自独立存储；避免 global/character/preset 读写串到 chat。
+  var SCOPE_VARS = { character: {}, preset: {}, extension: {}, script: {} };
+  try {
+    if (isPlainObject(CHARACTER_FIELDS) && isPlainObject(CHARACTER_FIELDS.variables)) {
+      SCOPE_VARS.character = clone(CHARACTER_FIELDS.variables);
+    }
+  } catch (e) {}
 
   function lastIndex(){ return MESSAGES.length ? MESSAGES.length - 1 : 0; }
-  function resolveId(id){
-    if (id === 'latest' || id === 'last' || id === undefined || id === null) return lastIndex();
-    if (id === 'last_user') { for (var i = MESSAGES.length - 1; i >= 0; i -= 1) if (MESSAGES[i].role === 'user') return i; return lastIndex(); }
-    if (id === 'last_char') { for (var j = MESSAGES.length - 1; j >= 0; j -= 1) if (MESSAGES[j].role === 'assistant') return j; return lastIndex(); }
+  function resolveMessageIndex(id){
+    if (!MESSAGES.length) return -1;
+    if (id === 'latest' || id === 'last' || id === undefined || id === null || id === '') {
+      return MESSAGES.length - 1;
+    }
+    if (id === 'last_user') {
+      for (var i = MESSAGES.length - 1; i >= 0; i -= 1) {
+        if (MESSAGES[i].role === 'user') return i;
+      }
+      return -1;
+    }
+    if (id === 'last_char') {
+      for (var j = MESSAGES.length - 1; j >= 0; j -= 1) {
+        if (MESSAGES[j].role === 'assistant') return j;
+      }
+      return -1;
+    }
     var n = Number(id);
-    return isFinite(n) ? n : lastIndex();
+    if (!isFinite(n) || n !== Math.floor(n)) return -1;
+    if (n < 0) n = MESSAGES.length + n;
+    if (n < 0 || n >= MESSAGES.length) return -1;
+    return n;
+  }
+  function resolveId(id){
+    var index = resolveMessageIndex(id);
+    return index < 0 ? lastIndex() : index;
   }
   function messageAt(index){
     var message = MESSAGES[index];
@@ -997,8 +1114,11 @@ const buildShim = ({
       name: message.name || (message.role === 'user' ? '' : CHARACTER.name),
       is_user: message.role === 'user',
       is_system: false,
-      swipes: [text],
-      extra: { variables: { stat_data: clone(message.statData || {}) } }
+      swipes: Array.isArray(message.swipes) && message.swipes.length
+        ? message.swipes.slice() : [text],
+      swipe_id: typeof message.swipeId === 'number' ? message.swipeId : 0,
+      data: messageMvuDataAt(index),
+      extra: { variables: messageMvuDataAt(index) }
     };
   }
   window.getChatMessages = function(range, options){
@@ -1012,15 +1132,46 @@ const buildShim = ({
   window.getCurrentMessageId = function(){ return lastIndex(); };
   window.getLastMessageId = function(){ return lastIndex(); };
   window.getLastMessage = function(){ return (MESSAGES[lastIndex()] || {}).text || ''; };
+
   function normalizeMvu(value){
-    if (!value || typeof value !== 'object') return { stat_data: {} };
-    return value.stat_data && typeof value.stat_data === 'object'
-      ? clone(value)
-      : { stat_data: clone(value) };
+    return STCORE.normalizeMvu(value);
+  }
+  function toMvuData(value){
+    return STCORE.toMvuData(value);
+  }
+  function validateStatData(value){
+    if (!MVU_SCHEMA || !isPlainObject(value)) return value;
+    try {
+      if (typeof MVU_SCHEMA.safeParse === 'function') {
+        var result = MVU_SCHEMA.safeParse(value);
+        if (result && result.success) {
+          return isPlainObject(result.data) ? clone(result.data) : value;
+        }
+        if (result && result.success === false && typeof console !== 'undefined' && console.warn) {
+          try { console.warn('flyai-mvu-schema-validation-failed', result.error || ''); } catch (e) {}
+        }
+        return value;
+      }
+      if (typeof MVU_SCHEMA.parse === 'function') {
+        var parsed = MVU_SCHEMA.parse(value);
+        if (parsed !== undefined) return isPlainObject(parsed) ? clone(parsed) : value;
+      }
+    } catch (e) {
+      if (typeof console !== 'undefined' && console.warn) {
+        try { console.warn('flyai-mvu-schema-validation-failed', e); } catch (ignore) {}
+      }
+    }
+    return value;
+  }
+  function prepareMvu(value){
+    var env = toMvuData(value);
+    env.stat_data = validateStatData(env.stat_data);
+    return env;
   }
   function messageVariables(index){
     var message = MESSAGES[index];
     if (message && message.statData && typeof message.statData === 'object') return message.statData;
+    if (message && isPlainObject(message.stat_data)) return message.stat_data;
     return null;
   }
   function chatStat(){
@@ -1028,6 +1179,19 @@ const buildShim = ({
       ? CHAT_VARIABLES.stat_data
       : {};
   }
+  function chatMvuData(){ return toMvuData(CHAT_VARIABLES); }
+  function ensureMvuInitialized(){
+    if (mvuInitialized) return;
+    mvuInitialized = true;
+    var data = chatMvuData();
+    emit(MVU_EVENTS.VARIABLE_INITIALIZED, clone(data));
+    emit(MVU_EVENTS.VARIABLE_INITIALIZED_LEGACY, clone(data));
+  }
+  function emitMvuUpdateEvents(before, after){
+    emit(MVU_EVENTS.SINGLE_VARIABLE_UPDATED, null, null, null, clone(after.stat_data || {}));
+    emit(MVU_EVENTS.VARIABLE_UPDATE_ENDED, clone(after), clone(before));
+  }
+
   var variableWriteSeq = 0;
   var pendingVariableWrites = {};
   // 本地刚写入、宿主还没确认时，忽略旧的 VARS 快照，避免把手机刚写进去的
@@ -1045,40 +1209,71 @@ const buildShim = ({
     chatWriteBase = null;
     chatWriteFailed = false;
   }
-  // 手机把 dal_phone / dal_phone_config 写在 chat 变量里，随后立刻用
-  // /api/chats/get 回读校验。如果宿主落盘失败（例如当前窗口没有可写回的
-  // AI 楼层），本地乐观状态不能让校验误判为成功：写入必须等宿主确认。
-  function requestChatVariableWrite(statData){
+  function sendVariableWrite(payload, meta){
     var id = 'w' + (++variableWriteSeq);
-    if (chatWritesInFlight === 0) {
-      chatWriteBase = clone(CHAT_VARIABLES);
-      chatWriteFailed = false;
-    }
-    chatWritesInFlight += 1;
     return new Promise(function(resolve, reject){
       var timer = setTimeout(function(){
         delete pendingVariableWrites[id];
-        endChatVariableWrite();
+        if (meta.scope === 'chat') {
+          chatWriteFailed = true;
+          endChatVariableWrite();
+        } else if (typeof meta.rollback === 'function') {
+          try { meta.rollback(); } catch (e) {}
+        }
         reject(new Error('flyai-variable-write-timeout'));
       }, 15000);
       pendingVariableWrites[id] = {
-        resolve: resolve, reject: reject, timer: timer
+        resolve: resolve,
+        reject: reject,
+        timer: timer,
+        scope: meta.scope,
+        rollback: meta.rollback
       };
       try {
-        HOST.postMessage({
+        var message = {
           v: VERSION,
           type: MSG_WRITE,
-          id: id,
-          scope: 'chat',
-          stat_data: statData
-        }, '*');
+          id: id
+        };
+        for (var key in payload) {
+          if (Object.prototype.hasOwnProperty.call(payload, key)) message[key] = payload[key];
+        }
+        HOST.postMessage(message, '*');
       } catch (e) {
         clearTimeout(timer);
         delete pendingVariableWrites[id];
-        endChatVariableWrite();
+        if (meta.scope === 'chat') endChatVariableWrite();
+        else if (typeof meta.rollback === 'function') {
+          try { meta.rollback(); } catch (ignore) {}
+        }
         reject(e);
       }
     });
+  }
+  // 手机把 dal_phone / dal_phone_config 写在 chat 变量里，随后立刻用
+  // /api/chats/get 回读校验。如果宿主落盘失败（例如当前窗口没有可写回的
+  // AI 楼层），本地乐观状态不能让校验误判为成功：写入必须等宿主确认。
+  function requestChatVariableWrite(normalized, baseEnvelope){
+    if (chatWritesInFlight === 0) {
+      chatWriteBase = baseEnvelope ? clone(baseEnvelope) : clone(CHAT_VARIABLES);
+      chatWriteFailed = false;
+    }
+    chatWritesInFlight += 1;
+    return sendVariableWrite({
+      scope: 'chat',
+      stat_data: clone(normalized.stat_data),
+      data: clone(normalized)
+    }, { scope: 'chat' });
+  }
+  function requestMessageVariableWrite(index, normalized, backendId, rollback){
+    return sendVariableWrite({
+      scope: 'message',
+      messageId: index,
+      message_id: index,
+      message_backend_id: backendId || '',
+      stat_data: clone(normalized.stat_data),
+      data: clone(normalized)
+    }, { scope: 'message', rollback: rollback });
   }
   function settleVariableWrite(data){
     if (!data || data.id == null) return;
@@ -1086,81 +1281,228 @@ const buildShim = ({
     if (!item) return;
     delete pendingVariableWrites[data.id];
     clearTimeout(item.timer);
-    endChatVariableWrite();
+    if (item.scope === 'chat') {
+      if (data.ok) {
+        endChatVariableWrite();
+        item.resolve();
+        return;
+      }
+      chatWriteFailed = true;
+      endChatVariableWrite();
+      item.reject(new Error(String(data.error || 'flyai-variable-write-failed')));
+      return;
+    }
     if (data.ok) {
       item.resolve();
       return;
     }
-    chatWriteFailed = true;
+    if (typeof item.rollback === 'function') {
+      try { item.rollback(); } catch (e) {}
+    }
     item.reject(new Error(String(data.error || 'flyai-variable-write-failed')));
+  }
+
+  function replaceChatMvuData(value){
+    var normalized = prepareMvu(value);
+    var before = chatMvuData();
+    emit(MVU_EVENTS.VARIABLE_UPDATE_STARTED, clone(before));
+    CHAT_VARIABLES = normalized;
+    emitMvuUpdateEvents(before, normalized);
+    return requestChatVariableWrite(normalized, before);
+  }
+  function replaceMessageMvuData(value, option){
+    var index = resolveMessageIndex(option && option.message_id);
+    if (index < 0) return Promise.reject(new Error('message-not-found'));
+    var normalized = prepareMvu(value);
+    var before = messageMvuDataAt(index);
+    var target = MESSAGES[index];
+    var cloneMaybe = function(value){
+      return value === undefined ? undefined : clone(value);
+    };
+    var previous = {
+      statData: cloneMaybe(target.statData),
+      displayData: cloneMaybe(target.displayData),
+      deltaData: cloneMaybe(target.deltaData),
+      initializedLorebooks: cloneMaybe(target.initializedLorebooks),
+      data: cloneMaybe(target.data),
+      variables: cloneMaybe(target.variables),
+      mirrorVars: CHAT[index] ? clone(CHAT[index].variables) : null
+    };
+    emit(MVU_EVENTS.VARIABLE_UPDATE_STARTED, clone(before));
+    emit(MVU_EVENTS.BEFORE_MESSAGE_UPDATE, index, clone(target), clone(before), clone(normalized));
+    target.statData = clone(normalized.stat_data);
+    target.displayData = clone(normalized.display_data);
+    target.deltaData = clone(normalized.delta_data);
+    target.initializedLorebooks = clone(normalized.initialized_lorebooks);
+    if (target.data !== undefined) target.data = clone(normalized);
+    if (target.variables !== undefined) target.variables = [clone(normalized)];
+    ensureChatMirror();
+    if (CHAT[index]) CHAT[index].variables = [clone(normalized)];
+    emitMvuUpdateEvents(before, normalized);
+    var backendId = target.id ? String(target.id) : '';
+    var rollback = function(){
+      if (previous.statData === undefined) delete target.statData; else target.statData = previous.statData;
+      if (previous.displayData === undefined) delete target.displayData; else target.displayData = previous.displayData;
+      if (previous.deltaData === undefined) delete target.deltaData; else target.deltaData = previous.deltaData;
+      if (previous.initializedLorebooks === undefined) delete target.initializedLorebooks;
+      else target.initializedLorebooks = previous.initializedLorebooks;
+      if (previous.data === undefined) delete target.data; else target.data = previous.data;
+      if (previous.variables === undefined) delete target.variables; else target.variables = previous.variables;
+      if (CHAT[index] && previous.mirrorVars !== null) CHAT[index].variables = previous.mirrorVars;
+    };
+    return requestMessageVariableWrite(index, normalized, backendId, rollback);
+  }
+  function replaceScopeMvuData(type, value){
+    var normalized = prepareMvu(value);
+    var before = type === 'global'
+      ? { stat_data: clone(isPlainObject(GLOBAL_VARS) ? GLOBAL_VARS : {}) }
+      : { stat_data: clone(SCOPE_VARS[type] || {}) };
+    emit(MVU_EVENTS.VARIABLE_UPDATE_STARTED, clone(before));
+    if (type === 'global') {
+      GLOBAL_VARS = clone(normalized.stat_data);
+      try {
+        HOST.postMessage({ v: VERSION, type: MSG_GLOBAL_VARS, variables: clone(GLOBAL_VARS) }, '*');
+      } catch (e) {}
+    } else if (Object.prototype.hasOwnProperty.call(SCOPE_VARS, type)) {
+      SCOPE_VARS[type] = clone(normalized.stat_data);
+    }
+    emitMvuUpdateEvents(before, normalized);
+    return Promise.resolve();
+  }
+  function mvuDataForOption(option){
+    var type = option && option.type ? String(option.type) : 'chat';
+    if (type === 'message') {
+      var index = resolveMessageIndex(option && option.message_id);
+      if (index < 0) return emptyMvuData();
+      return messageMvuDataAt(index);
+    }
+    if (type === 'global') return toMvuData({ stat_data: clone(isPlainObject(GLOBAL_VARS) ? GLOBAL_VARS : {}) });
+    if (type === 'character' || type === 'preset' || type === 'extension' || type === 'script') {
+      return toMvuData({ stat_data: clone(SCOPE_VARS[type] || {}) });
+    }
+    return chatMvuData();
   }
   window.Mvu = {
     events: MVU_EVENTS,
     getMvuData: function(option){
-      var type = option && option.type ? String(option.type) : 'chat';
-      if (type === 'message') {
-        var index = resolveId(option.message_id);
-        var stat = messageVariables(index);
-        return { stat_data: clone(stat || chatStat()), display_data: {}, delta_data: {} };
-      }
-      return { stat_data: clone(chatStat()), display_data: {}, delta_data: {} };
+      return clone(mvuDataForOption(option));
     },
     replaceMvuData: function(value, option){
-      var normalized = normalizeMvu(value);
       var type = option && option.type ? String(option.type) : 'chat';
-      var index = type === 'message' ? resolveId(option.message_id) : null;
-      if (index !== null) {
-        if (MESSAGES[index]) MESSAGES[index].statData = clone(normalized.stat_data);
-        try {
-          HOST.postMessage({
-            v: VERSION,
-            type: MSG_WRITE,
-            scope: type,
-            messageId: index,
-            stat_data: clone(normalized.stat_data)
-          }, '*');
-        } catch (e) {}
-        emit(MVU_EVENTS.SINGLE_VARIABLE_UPDATED, null, null, null, clone(normalized.stat_data));
-        emit(MVU_EVENTS.VARIABLE_UPDATE_ENDED, clone(normalized));
-        return Promise.resolve();
+      if (type === 'message') return replaceMessageMvuData(value, option);
+      if (type === 'global' || type === 'character' || type === 'preset' ||
+          type === 'extension' || type === 'script') {
+        return replaceScopeMvuData(type, value);
       }
-      CHAT_VARIABLES = normalized;
-      emit(MVU_EVENTS.SINGLE_VARIABLE_UPDATED, null, null, null, clone(normalized.stat_data));
-      emit(MVU_EVENTS.VARIABLE_UPDATE_ENDED, clone(normalized));
-      return requestChatVariableWrite(clone(normalized.stat_data));
+      return replaceChatMvuData(value);
     },
-    getCurrentMvuData: function(){
-      return { stat_data: clone(chatStat()), display_data: {}, delta_data: {} };
-    },
+    getCurrentMvuData: function(){ return clone(chatMvuData()); },
     replaceCurrentMvuData: function(value){
       return window.Mvu.replaceMvuData(value, { type: 'chat' });
-    }
+    },
+    parseMessage: function(message, oldData){
+      var before = toMvuData(oldData);
+      var next = STCORE.parseMvuMessage(message, oldData, validateStatData);
+      next = prepareMvu(next);
+      emit(MVU_EVENTS.COMMAND_PARSED, next, clone(before), clone(STCORE._lastParsedCommands || []));
+      return clone(next);
+    },
+    invokeExtraModelWithStrategy: function(options){
+      try {
+        var opts = options && typeof options === 'object' ? options : {};
+        var messages = Array.isArray(opts.messages) ? opts.messages : [];
+        if (!messages.length && typeof opts.prompt === 'string' && opts.prompt) {
+          messages = [{ role: 'user', content: opts.prompt }];
+        }
+        if (!messages.length) return Promise.resolve(null);
+        extraAnalysisDepth += 1;
+        return Promise.resolve(generateRaw({
+          purpose: String(opts.purpose || 'extra'),
+          messages: messages,
+          max_tokens: Number(opts.max_tokens || opts.maxTokens || 0) || undefined
+        })).then(function(value){
+          extraAnalysisDepth = Math.max(0, extraAnalysisDepth - 1);
+          return value == null ? null : String(value);
+        }, function(){
+          extraAnalysisDepth = Math.max(0, extraAnalysisDepth - 1);
+          return null;
+        });
+      } catch (e) {
+        extraAnalysisDepth = Math.max(0, extraAnalysisDepth - 1);
+        return Promise.resolve(null);
+      }
+    },
+    isDuringExtraAnalysis: function(){ return extraAnalysisDepth > 0; }
   };
   window.registerMvuSchema = function(schema){
+    MVU_SCHEMA = schema;
     window.__FLYAI_MVU_SCHEMA__ = schema;
+    try {
+      var current = normalizeMvu(CHAT_VARIABLES);
+      var validated = validateStatData(current.stat_data);
+      if (JSON.stringify(validated) !== JSON.stringify(current.stat_data)) {
+        current.stat_data = validated;
+        CHAT_VARIABLES = current;
+      }
+    } catch (e) {}
     return true;
   };
   // 酒馆助手的 getVariables/updateVariablesWith 面向“扁平变量表”，
   // 不是 MVU 的 {stat_data} 信封。手机存档（dal_phone / dal_phone_config）
-  // 直接按顶层键读写，这里必须保持同一形状。
+  // 直接按顶层键读写，这里必须保持同一形状；global/character 等独立作用域
+  // 各自返回自己的变量表，message 按上游返回楼层变量信封。
+  function scopeFlatVariables(type){
+    if (type === 'global') return clone(isPlainObject(GLOBAL_VARS) ? GLOBAL_VARS : {});
+    if (type === 'chat') return clone(chatStat());
+    if (Object.prototype.hasOwnProperty.call(SCOPE_VARS, type)) {
+      return clone(SCOPE_VARS[type] || {});
+    }
+    return null;
+  }
   function currentVariables(option){
     var type = option && option.type ? String(option.type) : 'chat';
     if (type === 'message') {
-      var index = resolveId(option.message_id);
-      var stat = messageVariables(index);
-      return clone(stat && typeof stat === 'object' ? stat : chatStat());
+      var index = resolveMessageIndex(option && option.message_id);
+      if (index < 0) return emptyMvuData();
+      return clone(messageMvuDataAt(index));
     }
-    return clone(chatStat());
+    var scope = scopeFlatVariables(type);
+    return scope === null ? {} : scope;
   }
   function writeVariables(next, option){
     var type = option && option.type ? String(option.type) : 'chat';
     var value = next && typeof next === 'object' ? next : {};
-    var envelope = value.stat_data && typeof value.stat_data === 'object'
-      ? clone(value)
-      : { stat_data: clone(value) };
-    return window.Mvu.replaceMvuData(envelope, { type: type, message_id: option && option.message_id });
+    var envelope = isPlainObject(value.stat_data) ? clone(value) : { stat_data: clone(value) };
+    if (type === 'message') {
+      return window.Mvu.replaceMvuData(envelope, {
+        type: 'message',
+        message_id: option && option.message_id
+      });
+    }
+    if (type === 'global' || type === 'character' || type === 'preset' ||
+        type === 'extension' || type === 'script') {
+      var flat = isPlainObject(value.stat_data) && type !== 'character' ? value.stat_data : value;
+      return window.Mvu.replaceMvuData({ stat_data: clone(flat) }, { type: type });
+    }
+    return window.Mvu.replaceMvuData(envelope, { type: 'chat' });
   }
-  window.getAllVariables = function(){ return clone(chatStat()); };
+  function mergeMessageStatVariables(out){
+    for (var i = 0; i < MESSAGES.length; i += 1) {
+      var data = messageMvuDataAt(i);
+      if (data && isPlainObject(data.stat_data) && Object.keys(data.stat_data).length) {
+        out = STCORE.merge(out, data.stat_data, true);
+      }
+    }
+    return out;
+  }
+  window.getAllVariables = function(){
+    // 文档顺序：全局 → 角色 → 聊天 → 各楼消息（后者覆盖前者）。
+    var out = {};
+    out = STCORE.merge(out, clone(isPlainObject(GLOBAL_VARS) ? GLOBAL_VARS : {}), true);
+    out = STCORE.merge(out, clone(SCOPE_VARS.character || {}), true);
+    out = STCORE.merge(out, clone(chatStat()), true);
+    return mergeMessageStatVariables(out);
+  };
   window.getVariables = function(option){ return currentVariables(option); };
   window.replaceVariables = function(value, option){
     writeVariables(value, option);
@@ -1185,21 +1527,42 @@ const buildShim = ({
     return Promise.resolve(out);
   };
   window.insertOrAssignVariables = function(value, option){
+    var type = option && option.type ? String(option.type) : 'chat';
     var current = currentVariables(option);
     var patch = normalizeMvu(value).stat_data;
+    if (type === 'message') {
+      var nextMsg = toMvuData(current);
+      nextMsg.stat_data = STCORE.merge(current.stat_data, patch, true);
+      writeVariables(nextMsg, option);
+      return Promise.resolve(clone(nextMsg));
+    }
     var next = STCORE.merge(current, patch, true);
     writeVariables(next, option);
     return Promise.resolve(clone(next));
   };
   window.insertVariables = function(value, option){
+    var type = option && option.type ? String(option.type) : 'chat';
     var current = currentVariables(option);
     var patch = normalizeMvu(value).stat_data;
+    if (type === 'message') {
+      var nextMsg = toMvuData(current);
+      nextMsg.stat_data = STCORE.mergeKeep(current.stat_data, patch);
+      writeVariables(nextMsg, option);
+      return Promise.resolve(clone(nextMsg));
+    }
     var next = STCORE.mergeKeep(current, patch);
     writeVariables(next, option);
     return Promise.resolve(clone(next));
   };
   window.deleteVariable = function(key, option){
+    var type = option && option.type ? String(option.type) : 'chat';
     var current = currentVariables(option);
+    if (type === 'message') {
+      var nextMsg = toMvuData(current);
+      var msgDeleted = STCORE.deletePath(nextMsg.stat_data, key);
+      if (msgDeleted) writeVariables(nextMsg, option);
+      return Promise.resolve({ variables: clone(nextMsg), delete_occurred: msgDeleted });
+    }
     var deleted = STCORE.deletePath(current, key);
     if (deleted) writeVariables(current, option);
     return Promise.resolve({ variables: clone(current), delete_occurred: deleted });
@@ -1811,9 +2174,9 @@ const buildShim = ({
     return typeof window.$ === 'function' ? window.$(el) : el;
   };
 
-  var GLOBAL_VARS = ${escapeForScript(JSON.stringify(
+  var GLOBAL_VARS = JSON.parse(${escapeForScript(JSON.stringify(
     globalVariables && typeof globalVariables === 'object' ? globalVariables : {}
-  ))};
+  ))});
   function variableStore(scope){
     var isGlobal = scope === 'global';
     function read(){ return isGlobal ? GLOBAL_VARS : chatStat(); }
@@ -1953,6 +2316,8 @@ const buildShim = ({
       name2: CHARACTER.name,
       eventSource: eventSource,
       eventTypes: window.tavern_events,
+      Mvu: window.Mvu,
+      TavernHelper: window.TavernHelper,
       extensionSettings: { variables: { global: GLOBAL_VARS } },
       saveSettingsDebounced: function(){},
       saveMetadata: saveMetadata,
@@ -2069,6 +2434,7 @@ const buildShim = ({
     for (var i = 0; i < list.length; i += 1) {
       var change = list[i] || {};
       var id = Number(change.message_id);
+      if (isFinite(id) && id < 0) id = MESSAGES.length + id;
       if (!isFinite(id) || id < 0 || id >= MESSAGES.length) continue;
       var target = MESSAGES[id];
       var patch = { id: String(target.id || '') };
@@ -2076,26 +2442,54 @@ const buildShim = ({
         target.text = String(change.message != null ? change.message : change.mes);
         patch.message = target.text;
       }
-      if (change.name != null) target.name = String(change.name);
-      if (change.role != null) target.role = change.role === 'user' ? 'user' : 'assistant';
+      if (change.name != null) {
+        target.name = String(change.name);
+        patch.name = target.name;
+      }
+      if (change.role != null) {
+        target.role = change.role === 'user' ? 'user' : 'assistant';
+        patch.role = target.role;
+      }
       if (change.is_hidden != null) patch.is_hidden = !!change.is_hidden;
       if (change.data && typeof change.data === 'object') {
-        target.statData = (change.data.stat_data && typeof change.data.stat_data === 'object')
-          ? clone(change.data.stat_data)
-          : clone(change.data);
+        var env = isPlainObject(change.data.stat_data) ? change.data : { stat_data: change.data };
+        target.statData = clone(isPlainObject(env.stat_data) ? env.stat_data : {});
+        if (isPlainObject(env.display_data)) target.displayData = clone(env.display_data);
+        if (isPlainObject(env.delta_data)) target.deltaData = clone(env.delta_data);
+        if (isPlainObject(env.initialized_lorebooks)) {
+          target.initializedLorebooks = clone(env.initialized_lorebooks);
+        }
         patch.data = clone(change.data);
       }
       if (change.extra && typeof change.extra === 'object') {
         target.extra = clone(change.extra);
         patch.extra = clone(change.extra);
       }
+      if (Array.isArray(change.swipes)) {
+        target.swipes = change.swipes.map(String);
+        patch.swipes = clone(change.swipes);
+      }
+      if (typeof change.swipe_id === 'number') {
+        target.swipeId = change.swipe_id;
+        patch.swipe_id = change.swipe_id;
+        if (Array.isArray(target.swipes) && target.swipes[change.swipe_id] != null &&
+            change.message == null && change.mes == null) {
+          target.text = String(target.swipes[change.swipe_id]);
+          patch.message = target.text;
+        }
+      }
       if (patch.id && Object.keys(patch).length > 1) patches.push(patch);
     }
     ensureChatMirror();
     emit(window.tavern_events.MESSAGE_UPDATED, lastIndex());
-    if (patches.length) return requestMessagePatch(patches).then(function(){ return undefined; });
+    if (patches.length) {
+      return requestMessagePatch(patches).then(function(){ return undefined; });
+    }
     return Promise.resolve();
   };
+  // 后端只有按锚点撤回整轮的 DELETE /sessions/{sid}/messages/{mid}，没有
+  // 按消息 id 批量删除或 rotate 的接口；这里保留本地镜像行为，不调用不存在的
+  // 路由（未持久化，刷新后以会话状态为准）。
   window.deleteChatMessages = function(ids, options){
     var list = (Array.isArray(ids) ? ids : [ids]).map(Number).filter(function(id){
       return isFinite(id) && id >= 0 && id < MESSAGES.length;
@@ -2120,11 +2514,71 @@ const buildShim = ({
     ensureChatMirror();
     return Promise.resolve();
   };
+  // filter 是函数无法跨 postMessage：保留在沙箱侧，生成触发前重新求值，
+  // 把当前通过的条目同步给宿主（未通过的 id 一并要求移除）。
+  var injectedPromptRegistry = {};
+  var injectedPromptOrder = [];
+  function serializePrompt(prompt){
+    if (!prompt || typeof prompt !== 'object') return null;
+    var out = {};
+    for (var key in prompt) {
+      if (!Object.prototype.hasOwnProperty.call(prompt, key)) continue;
+      if (key === 'filter' || typeof prompt[key] === 'function') continue;
+      out[key] = clone(prompt[key]);
+    }
+    return out;
+  }
+  function evaluatePromptFilter(prompt){
+    if (!prompt || typeof prompt !== 'object') return false;
+    if (typeof prompt.filter !== 'function') return true;
+    try {
+      var ok = prompt.filter({
+        id: prompt.id,
+        position: prompt.position,
+        depth: prompt.depth,
+        role: prompt.role,
+        content: prompt.content,
+        prompt: clone(serializePrompt(prompt) || {})
+      });
+      return !!ok;
+    } catch (e) {
+      try { console.error(e); } catch (ignore) {}
+      return false;
+    }
+  }
+  function syncInjectedPrompts(removedIds){
+    var out = [];
+    var remove = removedIds || [];
+    for (var i = 0; i < injectedPromptOrder.length; i += 1) {
+      var id = injectedPromptOrder[i];
+      var prompt = injectedPromptRegistry[id];
+      if (!prompt) continue;
+      if (evaluatePromptFilter(prompt)) {
+        var serialized = serializePrompt(prompt);
+        if (serialized) out.push(serialized);
+      } else if (remove.indexOf(id) < 0) {
+        remove.push(id);
+      }
+    }
+    try {
+      HOST.postMessage({ v: VERSION, type: MSG_INJECT_PROMPTS, prompts: out, remove: remove }, '*');
+    } catch (e) {}
+  }
   function injectPrompts(prompts, options){
-    var list = Array.isArray(prompts) ? clone(prompts) : [];
-    try { HOST.postMessage({ v: VERSION, type: MSG_INJECT_PROMPTS, prompts: list, remove: [] }, '*'); } catch (e) {}
+    var list = Array.isArray(prompts) ? prompts : [];
+    var ids = [];
+    for (var i = 0; i < list.length; i += 1) {
+      var prompt = list[i];
+      if (!prompt || typeof prompt !== 'object') continue;
+      var id = String(prompt.id || ('inject-' + (injectedPromptOrder.length + 1)));
+      if (!Object.prototype.hasOwnProperty.call(injectedPromptRegistry, id)) {
+        injectedPromptOrder.push(id);
+      }
+      injectedPromptRegistry[id] = prompt;
+      ids.push(id);
+    }
+    syncInjectedPrompts();
     var deleted = false;
-    var ids = list.map(function(p){ return String((p && p.id) || ''); }).filter(Boolean);
     function uninject(){
       if (deleted) return;
       deleted = true;
@@ -2139,8 +2593,23 @@ const buildShim = ({
   }
   function uninjectPrompts(ids){
     var list = Array.isArray(ids) ? ids.map(String) : [];
+    for (var i = 0; i < list.length; i += 1) {
+      delete injectedPromptRegistry[list[i]];
+      var pos = injectedPromptOrder.indexOf(list[i]);
+      if (pos >= 0) injectedPromptOrder.splice(pos, 1);
+    }
     try { HOST.postMessage({ v: VERSION, type: MSG_INJECT_PROMPTS, prompts: [], remove: list }, '*'); } catch (e) {}
   }
+  try {
+    var injectTriggers = [
+      window.tavern_events.GENERATION_STARTED,
+      window.iframe_events.GENERATION_STARTED,
+      window.tavern_events.GENERATION_AFTER_COMMANDS
+    ];
+    for (var injectTriggerIndex = 0; injectTriggerIndex < injectTriggers.length; injectTriggerIndex += 1) {
+      on(injectTriggers[injectTriggerIndex], function(){ syncInjectedPrompts(); }, false, false);
+    }
+  } catch (e) {}
 
   var helper = window.TavernHelper || window.tavernHelper || {};
   helper.getVariables = window.getVariables;
@@ -2156,6 +2625,7 @@ const buildShim = ({
   helper.setChatVariable = window.setChatVariable;
   helper.getGlobalVariables = window.getGlobalVariables;
   helper.setGlobalVariable = window.setGlobalVariable;
+  helper.replaceGlobalVariables = window.replaceGlobalVariables;
   helper.getChatMessages = window.getChatMessages;
   helper.createChatMessages = createChatMessages;
   helper.setChatMessages = window.setChatMessages;
@@ -2612,6 +3082,13 @@ const buildShim = ({
     return true;
   }
   window.generateRaw = generateRaw;
+  if (typeof window.generate !== 'function') {
+    window.generate = function(request, options){ return generateRaw(request, options); };
+  }
+  if (helper) {
+    helper.generateRaw = generateRaw;
+    if (typeof helper.generate !== 'function') helper.generate = window.generate;
+  }
   window.stopGenerationById = stopGenerationById;
 
   var iframeGenerationId = null;
@@ -2668,8 +3145,13 @@ const buildShim = ({
     }
     if (data.type !== MSG_VARS) return;
     if (data.variables && typeof data.variables === 'object' && chatWritesInFlight === 0) {
-      CHAT_VARIABLES = normalizeMvu(data.variables);
-      emit(MVU_EVENTS.VARIABLE_UPDATE_ENDED, clone(CHAT_VARIABLES));
+      var nextVariables = prepareMvu(data.variables);
+      var beforeVariables = chatMvuData();
+      if (JSON.stringify(nextVariables) !== JSON.stringify(beforeVariables)) {
+        emit(MVU_EVENTS.VARIABLE_UPDATE_STARTED, clone(beforeVariables));
+        CHAT_VARIABLES = nextVariables;
+        emitMvuUpdateEvents(beforeVariables, nextVariables);
+      }
     }
     if (Array.isArray(data.messages)) {
       var previous = MESSAGES.length;
@@ -2730,10 +3212,12 @@ const buildShim = ({
   window.addEventListener('load', function(){
     report();
     try { HOST.postMessage({ v: VERSION, type: READY }, '*'); } catch (e) {}
+    ensureMvuInitialized();
   });
   if (document.readyState !== 'loading') {
     report();
     try { HOST.postMessage({ v: VERSION, type: READY }, '*'); } catch (e) {}
+    try { setTimeout(function(){ ensureMvuInitialized(); }, 0); } catch (e) {}
   }
 })();`
 }
@@ -2758,6 +3242,7 @@ export const buildAuthorDoc = (options: AuthorRuntimeOptions): string => {
     chatMetadata: options.chatMetadata,
     character: options.character ?? options.author.character,
     writeContext: options.writeContext,
+    globalVariables: options.globalVariables,
     sessionId: options.sessionId,
     chatId: options.chatId ?? options.sessionId,
     userName: options.userName,

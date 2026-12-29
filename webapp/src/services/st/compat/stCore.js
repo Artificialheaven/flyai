@@ -61,14 +61,40 @@
     return '';
   };
 
+  function isObject(value) {
+    return !!value && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  /**
+   * 楼层变量信封：上游 MVU 的 message.variables[swipe_id] 为
+   * `{stat_data, display_data, delta_data, initialized_lorebooks, …}`。
+   * 宿主旧快照只有 stat_data；这里保留已有字段并兼容 camelCase 镜像字段，
+   * 避免 display_data / delta_data 在 getChatMessages().data 里丢失。
+   */
   ST.messageData = function (raw) {
-    if (!raw || typeof raw !== 'object') {return {};}
-    if (raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data)) {return raw.data;}
+    if (!isObject(raw)) {return {};}
+    var shared = ST.sharedMessageData && ST.sharedMessageData(raw);
+    if (shared) {return shared;}
+    if (isObject(raw.data)) {return raw.data;}
     // 卡内镜像把楼层变量放在 variables（{stat_data} 信封），与 authors 侧的
     // statData 是同一份数据；两种字段名都要认，否则 getChatMessages().data 恒为 {}。
-    if (raw.variables && typeof raw.variables === 'object' && !Array.isArray(raw.variables)) {return raw.variables;}
-    if (raw.statData && typeof raw.statData === 'object') {return { stat_data: raw.statData };}
-    return {};
+    if (isObject(raw.variables)) {return raw.variables;}
+    if (Array.isArray(raw.variables) && raw.variables.length) {
+      var swipe = typeof raw.swipe_id === 'number' && isFinite(raw.swipe_id) ? raw.swipe_id : 0;
+      if (swipe < 0 || swipe >= raw.variables.length) {swipe = 0;}
+      var picked = raw.variables[swipe];
+      if (isObject(picked)) {return picked;}
+    }
+    var out = {};
+    if (isObject(raw.statData)) {out.stat_data = raw.statData;}
+    else if (isObject(raw.stat_data)) {out.stat_data = raw.stat_data;}
+    if (isObject(raw.displayData)) {out.display_data = raw.displayData;}
+    else if (isObject(raw.display_data)) {out.display_data = raw.display_data;}
+    if (isObject(raw.deltaData)) {out.delta_data = raw.deltaData;}
+    else if (isObject(raw.delta_data)) {out.delta_data = raw.delta_data;}
+    if (isObject(raw.initializedLorebooks)) {out.initialized_lorebooks = raw.initializedLorebooks;}
+    else if (isObject(raw.initialized_lorebooks)) {out.initialized_lorebooks = raw.initialized_lorebooks;}
+    return out;
   };
 
   ST.chatMessage = function (raw, index, opts, includeSwipes) {
@@ -241,6 +267,408 @@
     var out = clone(source && typeof source === 'object' ? source : {});
     return mergeInto(out, base, true);
   };
+
+  // ---- MVU 数据信封 / 解析 ----
+
+  ST.isPlainObject = function (value) {
+    return !!value && typeof value === 'object' && !Array.isArray(value);
+  };
+
+  ST.emptyMvuData = function () {
+    return { stat_data: {}, display_data: {}, delta_data: {}, initialized_lorebooks: {} };
+  };
+
+  ST.normalizeMvu = function (value) {
+    if (!ST.isPlainObject(value)) {return { stat_data: {} };}
+    if (ST.isPlainObject(value.stat_data)) {return clone(value);}
+    return { stat_data: clone(value) };
+  };
+
+  ST.toMvuData = function (value) {
+    var env = ST.normalizeMvu(value);
+    var out = clone(env);
+    if (!ST.isPlainObject(out.stat_data)) {out.stat_data = {};}
+    if (!ST.isPlainObject(out.display_data)) {out.display_data = {};}
+    if (!ST.isPlainObject(out.delta_data)) {out.delta_data = {};}
+    if (!ST.isPlainObject(out.initialized_lorebooks)) {out.initialized_lorebooks = {};}
+    return out;
+  };
+
+  ST.resolveMessageIndex = function (length, id) {
+    if (!length || length < 0) {return -1;}
+    if (id === undefined || id === null || id === '' ||
+        id === 'latest' || id === 'last') {
+      return length - 1;
+    }
+    if (id === 'last_user' || id === 'last_char') {
+      return -2; // 由调用方按消息角色解析
+    }
+    var n = Number(id);
+    if (!isFinite(n) || n !== Math.floor(n)) {return -1;}
+    if (n < 0) {n = length + n;}
+    if (n < 0 || n >= length) {return -1;}
+    return n;
+  };
+
+  function mvuUnsafe(key) {
+    return key === '__proto__' || key === 'constructor' || key === 'prototype';
+  }
+
+  // 支持 `stat_data.a.b`、`/stat_data/a/b`、`a['b']` 等路径写法。
+  function normalizeStatPath(raw) {
+    var text = String(raw == null ? '' : raw).replace(/^\s+|\s+$/g, '');
+    if (!text) {return [];}
+    var bracketed = /^stat_data\[\s*(['"])([^'"]+)\1\s*\](?:\.?([\s\S]*))$/.exec(text);
+    if (bracketed) {
+      return [bracketed[2]].concat(bracketed[3] ? normalizeStatPath(bracketed[3]) : []);
+    }
+    text = text.replace(/^\/?stat_data(?=[./]|$)/, '');
+    text = text.replace(/^\.+/, '');
+    if (text.charAt(0) === '/') {
+      return text.split('/').filter(function (part) { return part !== ''; })
+        .map(function (part) {
+          return part.replace(/~1/g, '/').replace(/~0/g, '~');
+        });
+    }
+    var parts = [];
+    var re = /([^.[\]]+)|\[\s*(?:'([^']*)'|"([^"]*)"|(\d+))\s*\]/g;
+    var match;
+    while ((match = re.exec(text))) {
+      var part = match[1] !== undefined ? match[1]
+        : (match[2] !== undefined ? match[2]
+          : (match[3] !== undefined ? match[3] : match[4]));
+      if (part !== undefined && part !== '') {parts.push(part);}
+    }
+    return parts;
+  }
+
+  function pathGet(root, parts) {
+    var cur = root;
+    for (var i = 0; i < parts.length; i += 1) {
+      if (mvuUnsafe(parts[i])) {return undefined;}
+      if (cur == null || typeof cur !== 'object') {return undefined;}
+      cur = cur[parts[i]];
+    }
+    return cur;
+  }
+
+  function pathSet(root, parts, value, mode) {
+    if (!parts.length) {return root;}
+    var cur = root;
+    for (var i = 0; i < parts.length - 1; i += 1) {
+      var key = parts[i];
+      if (mvuUnsafe(key)) {return root;}
+      if (!cur[key] || typeof cur[key] !== 'object') {
+        cur[key] = /^\d+$/.test(parts[i + 1]) ? [] : {};
+      }
+      cur = cur[key];
+    }
+    var last = parts[parts.length - 1];
+    if (mvuUnsafe(last)) {return root;}
+    if (mode === 'add' && Array.isArray(cur)) {
+      if (last === '-') {cur.push(clone(value)); return root;}
+      var idx = Number(last);
+      if (String(idx) === last && idx >= 0 && idx <= cur.length) {
+        cur.splice(idx, 0, clone(value));
+        return root;
+      }
+      cur.push(clone(value));
+      return root;
+    }
+    if (Array.isArray(cur)) {
+      var arrIdx = Number(last);
+      if (String(arrIdx) === last && arrIdx >= 0) {
+        cur[arrIdx] = clone(value);
+        return root;
+      }
+    }
+    cur[last] = clone(value);
+    return root;
+  }
+
+  function pathRemove(root, parts) {
+    if (!parts.length) {return false;}
+    var cur = root;
+    for (var i = 0; i < parts.length - 1; i += 1) {
+      if (mvuUnsafe(parts[i])) {return false;}
+      if (cur == null || typeof cur !== 'object') {return false;}
+      cur = cur[parts[i]];
+    }
+    if (!cur || typeof cur !== 'object') {return false;}
+    var last = parts[parts.length - 1];
+    if (mvuUnsafe(last)) {return false;}
+    if (Array.isArray(cur)) {
+      var idx = Number(last);
+      if (String(idx) === last && idx >= 0 && idx < cur.length) {
+        cur.splice(idx, 1);
+        return true;
+      }
+      return false;
+    }
+    if (!Object.prototype.hasOwnProperty.call(cur, last)) {return false;}
+    // oxlint-disable-next-line typescript/no-dynamic-delete
+    delete cur[last];
+    return true;
+  }
+
+  function splitJsArgs(raw) {
+    var args = [];
+    var cur = '';
+    var quote = null;
+    var depth = 0;
+    for (var i = 0; i < raw.length; i += 1) {
+      var ch = raw.charAt(i);
+      if (quote) {
+        cur += ch;
+        if (ch === '\\') {
+          if (i + 1 < raw.length) {cur += raw.charAt(i + 1); i += 1;}
+          continue;
+        }
+        if (ch === quote) {quote = null;}
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === '`') {
+        quote = ch;
+        cur += ch;
+        continue;
+      }
+      if (ch === '(' || ch === '[' || ch === '{') {depth += 1; cur += ch; continue;}
+      if (ch === ')' || ch === ']' || ch === '}') {depth -= 1; cur += ch; continue;}
+      if (ch === ',' && depth === 0) {
+        args.push(cur.replace(/^\s+|\s+$/g, ''));
+        cur = '';
+        continue;
+      }
+      cur += ch;
+    }
+    if (cur.replace(/^\s+|\s+$/g, '')) {args.push(cur.replace(/^\s+|\s+$/g, ''));}
+    return args;
+  }
+
+  function parseJsLiteral(raw) {
+    var text = String(raw == null ? '' : raw).replace(/^\s+|\s+$/g, '');
+    if (!text) {return undefined;}
+    try { return JSON.parse(text); } catch (e) { /* 继续按 JS 字面量解析 */ }
+    var first = text.charAt(0);
+    var last = text.charAt(text.length - 1);
+    if ((first === "'" && last === "'") || (first === '"' && last === '"') ||
+        (first === '`' && last === '`')) {
+      return text.slice(1, -1)
+        .replace(/\\(['"`\\])/g, '$1')
+        .replace(/\\n/g, '\n')
+        .replace(/\\t/g, '\t');
+    }
+    if (text === 'true') {return true;}
+    if (text === 'false') {return false;}
+    if (text === 'null') {return null;}
+    if (text === 'undefined') {return undefined;}
+    if (/^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(text)) {return Number(text);}
+    // 容忍单引号/裸键的对象写法（MVU 命令里的常见 JSON5-ish 片段）。
+    try {
+      var converted = text
+        .replace(/([{,]\s*)([A-Za-z_$][\w$]*)\s*:/g, '$1"$2":')
+        .replace(/'([^'\\]*(?:\\.[^'\\]*)*)'/g, function (_all, inner) {
+          return JSON.stringify(inner.replace(/\\'/g, "'"));
+        });
+      return JSON.parse(converted);
+    } catch (e2) { /* 当作普通字符串 */ }
+    return text;
+  }
+
+  function extractCommandCalls(text, name) {
+    var results = [];
+    var needle = '_.' + name;
+    var from = 0;
+    var pos;
+    while ((pos = text.indexOf(needle, from)) >= 0) {
+      from = pos + needle.length;
+      if (pos > 0) {
+        var prev = text.charAt(pos - 1);
+        if (/[A-Za-z0-9_$]/.test(prev)) {continue;}
+      }
+      var k = from;
+      while (k < text.length && /\s/.test(text.charAt(k))) {k += 1;}
+      if (text.charAt(k) !== '(') {continue;}
+      var start = k + 1;
+      var depth = 1;
+      var quote = null;
+      var j = start;
+      for (; j < text.length; j += 1) {
+        var ch = text.charAt(j);
+        if (quote) {
+          if (ch === '\\') {j += 1; continue;}
+          if (ch === quote) {quote = null;}
+          continue;
+        }
+        if (ch === "'" || ch === '"' || ch === '`') {quote = ch; continue;}
+        if (ch === '(') {depth += 1;}
+        else if (ch === ')') {
+          depth -= 1;
+          if (depth === 0) {break;}
+        }
+      }
+      if (depth === 0) {
+        results.push({ index: pos, raw: text.slice(start, j) });
+        from = j + 1;
+      }
+    }
+    return results;
+  }
+
+  function applyCommand(stat, name, rawArgs) {
+    var args = splitJsArgs(rawArgs).map(parseJsLiteral);
+    if (!args.length) {return stat;}
+    if (name === 'set') {
+      var setParts = normalizeStatPath(args[0]);
+      if (setParts.length) {pathSet(stat, setParts, args[1], 'replace');}
+      return stat;
+    }
+    if (name === 'add') {
+      var addParts = normalizeStatPath(args[0]);
+      if (!addParts.length) {return stat;}
+      var current = pathGet(stat, addParts);
+      if (Array.isArray(current)) {
+        if (Array.isArray(args[1])) {
+          for (var ai = 0; ai < args[1].length; ai += 1) {current.push(clone(args[1][ai]));}
+        } else {
+          current.push(clone(args[1]));
+        }
+      } else if (typeof current === 'number' && typeof args[1] === 'number') {
+        pathSet(stat, addParts, current + args[1], 'replace');
+      } else if (typeof current === 'string' && args[1] != null) {
+        pathSet(stat, addParts, current + String(args[1]), 'replace');
+      } else if (ST.isPlainObject(current) && ST.isPlainObject(args[1])) {
+        pathSet(stat, addParts, ST.merge(current, args[1], true), 'replace');
+      } else {
+        pathSet(stat, addParts, args[1], 'replace');
+      }
+      return stat;
+    }
+    if (name === 'assign') {
+      var assignPath = [];
+      var assignValue;
+      if (args.length >= 2) {
+        assignPath = normalizeStatPath(args[0]);
+        assignValue = args[1];
+      } else {
+        assignValue = args[0];
+      }
+      if (!ST.isPlainObject(assignValue) && !Array.isArray(assignValue)) {return stat;}
+      if (!assignPath.length) {
+        if (ST.isPlainObject(assignValue)) {
+          var mergedRoot = ST.merge(stat, assignValue, true);
+          var keys = Object.keys(stat);
+          for (var ki = 0; ki < keys.length; ki += 1) {
+            // oxlint-disable-next-line typescript/no-dynamic-delete
+            delete stat[keys[ki]];
+          }
+          for (var rk in mergedRoot) {
+            if (Object.prototype.hasOwnProperty.call(mergedRoot, rk)) {stat[rk] = mergedRoot[rk];}
+          }
+        }
+        return stat;
+      }
+      var currentAssign = pathGet(stat, assignPath);
+      var nextAssign = Array.isArray(assignValue)
+        ? clone(assignValue)
+        : ST.merge(ST.isPlainObject(currentAssign) ? currentAssign : {}, assignValue, true);
+      pathSet(stat, assignPath, nextAssign, 'replace');
+      return stat;
+    }
+    if (name === 'remove') {
+      var removePath = normalizeStatPath(args[0]);
+      if (!removePath.length) {return stat;}
+      if (args.length >= 2) {
+        var target = pathGet(stat, removePath);
+        if (Array.isArray(target)) {
+          var idx = -1;
+          var wanted = JSON.stringify(args[1]);
+          for (var ti = 0; ti < target.length; ti += 1) {
+            if (JSON.stringify(target[ti]) === wanted) {idx = ti; break;}
+          }
+          if (idx < 0 && typeof args[1] === 'number' &&
+              args[1] >= 0 && args[1] < target.length) {
+            idx = args[1];
+          }
+          if (idx >= 0) {target.splice(idx, 1);}
+        } else if (ST.isPlainObject(target)) {
+          pathRemove(target, normalizeStatPath(args[1]));
+        } else {
+          pathRemove(stat, removePath);
+        }
+      } else {
+        pathRemove(stat, removePath);
+      }
+      return stat;
+    }
+    return stat;
+  }
+
+  /**
+   * Mvu.parseMessage(message, old_data)：从消息文本解析 `<JSONPatch>` 与
+   * `_.set / _.add / _.assign / _.remove` 命令，返回新的 MvuData（不修改 old_data）。
+   */
+  ST.parseMvuMessage = function (message, oldData, validateStat) {
+    var text = typeof message === 'string' ? message
+      : (message && typeof message === 'object'
+        ? String(message.message != null ? message.message
+          : (message.mes != null ? message.mes
+            : (message.text != null ? message.text : (message.content || ''))))
+        : String(message == null ? '' : message));
+    var next = ST.toMvuData(oldData);
+    var stat = isPlainObjectClone(next.stat_data);
+    var commands = [];
+    var patchRe = /<JSONPatch>([\s\S]*?)<\/JSONPatch>/gi;
+    var match;
+    while ((match = patchRe.exec(text))) {
+      try {
+        var ops = JSON.parse(match[1]);
+        if (Array.isArray(ops)) {
+          for (var i = 0; i < ops.length; i += 1) {
+            var op = ops[i] || {};
+            var opName = String(op.op || '').toLowerCase();
+            var parts = normalizeStatPath(op.path);
+            if (!parts.length) {continue;}
+            commands.push({ name: 'jsonpatch', path: op.path, op: opName });
+            if (opName === 'add') {pathSet(stat, parts, op.value, 'add');}
+            else if (opName === 'replace') {pathSet(stat, parts, op.value, 'replace');}
+            else if (opName === 'remove') {pathRemove(stat, parts);}
+          }
+        }
+      } catch (e) { /* 非法 patch 跳过 */ }
+    }
+    var names = ['set', 'add', 'assign', 'remove'];
+    var calls = [];
+    for (var ni = 0; ni < names.length; ni += 1) {
+      var found = extractCommandCalls(text, names[ni]);
+      for (var ci = 0; ci < found.length; ci += 1) {
+        calls.push({ name: names[ni], index: found[ci].index, raw: found[ci].raw });
+      }
+    }
+    calls.sort(function (a, b) { return a.index - b.index; });
+    for (var cj = 0; cj < calls.length; cj += 1) {
+      var call = calls[cj];
+      commands.push({ name: call.name, raw: call.raw });
+      stat = applyCommand(stat, call.name, call.raw);
+    }
+    if (typeof validateStat === 'function') {
+      try {
+        var validated = validateStat(stat);
+        if (ST.isPlainObject(validated)) {stat = validated;}
+      } catch (e) { /* 校验失败保留原值（由 validateStat 自己 warn） */ }
+    }
+    next.stat_data = isPlainObjectClone(stat);
+    next.delta_data = ST.isPlainObject(next.delta_data) ? next.delta_data : {};
+    next.display_data = ST.isPlainObject(next.display_data) ? next.display_data : {};
+    next.initialized_lorebooks = ST.isPlainObject(next.initialized_lorebooks)
+      ? next.initialized_lorebooks : {};
+    ST._lastParsedCommands = commands;
+    return next;
+  };
+
+  function isPlainObjectClone(value) {
+    return ST.isPlainObject(value) ? clone(value) : {};
+  }
 
   // ---- 世界书 ----
 

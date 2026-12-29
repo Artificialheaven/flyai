@@ -16,6 +16,8 @@ type Posted = {
   metadata?: unknown
   changes?: unknown
   creates?: unknown
+  prompts?: unknown
+  remove?: unknown
   quiet_prompt?: unknown
   ok?: unknown
   error?: unknown
@@ -436,7 +438,12 @@ describe('buildCardAppShim', () => {
     const getVariables = sandbox.getVariables as (options?: {
       type?: string
     }) => unknown
-    expect(getVariables({ type: 'message' })).toEqual({ stat_data: { hp: 7 } })
+    expect(getVariables({ type: 'message' })).toEqual({
+      stat_data: { hp: 7 },
+      display_data: {},
+      delta_data: {},
+      initialized_lorebooks: {},
+    })
     expect(getVariables({ type: 'character' })).toEqual({})
     expect(getVariables({ type: 'script' })).toEqual({})
 
@@ -1638,5 +1645,201 @@ describe('L4 授权能力', () => {
     await loaded
     expect(xhr.status).toBe(200)
     expect(xhr.responseText).toBe('ok')
+  })
+})
+
+describe('MVU / 变量作用域兼容', () => {
+  it('Mvu 事件常量对齐上游拼写，加载时派发初始化事件', () => {
+    const { sandbox, emitLoad } = makeSandbox('hi', { stat_data: { hp: 7 } })
+    const init: unknown[] = []
+    const legacy: unknown[] = []
+    const eventOn = sandbox.eventOn as (
+      event: string,
+      fn: (...args: unknown[]) => void
+    ) => void
+    eventOn('mag_variable_initiailized', (...args) => init.push(args))
+    eventOn('mag_variable_initialized', (...args) => legacy.push(args))
+    emitLoad()
+    const mvu = sandbox.Mvu as { events: Record<string, string> }
+    expect(mvu.events.VARIABLE_INITIALIZED).toBe('mag_variable_initiailized')
+    expect(mvu.events.VARIABLE_UPDATE_STARTED).toBe('mag_variable_update_started')
+    expect(mvu.events.COMMAND_PARSED).toBe('mag_command_parsed')
+    expect(mvu.events.VARIABLE_UPDATE_ENDED).toBe('mag_variable_update_ended')
+    expect(mvu.events.BEFORE_MESSAGE_UPDATE).toBe('mag_before_message_update')
+    expect(init).toHaveLength(1)
+    expect(legacy).toHaveLength(1)
+    expect((init[0] as [Record<string, unknown>])[0]).toMatchObject({
+      stat_data: { hp: 7 },
+      display_data: {},
+      delta_data: {},
+      initialized_lorebooks: {},
+    })
+  })
+
+  it('getMvuData 按 message_id 取楼层，负数深度与越界不回退 chat', () => {
+    const { sandbox } = makeSandbox(
+      '当前',
+      { stat_data: { hp: 9 } },
+      null,
+      { actions: false, write: true, net: false },
+      {
+        chatId: 'c1',
+        userName: '我',
+        characterName: '甲',
+        messages: [
+          { id: 'm1', role: 'user', text: 'a', statData: { hp: 1 } },
+          {
+            id: 'm2',
+            role: 'assistant',
+            text: 'b',
+            statData: { hp: 2 },
+            displayData: { 状态: '新' },
+          },
+        ],
+      }
+    )
+    const mvu = sandbox.Mvu as {
+      getMvuData: (option?: Record<string, unknown>) => Record<string, unknown>
+    }
+    expect(mvu.getMvuData({ type: 'message', message_id: -1 }).stat_data).toEqual({ hp: 2 })
+    expect(
+      (mvu.getMvuData({ type: 'message', message_id: -1 }).display_data as Record<string, unknown>)
+        .状态
+    ).toBe('新')
+    expect(mvu.getMvuData({ type: 'message', message_id: 'latest' }).stat_data).toEqual({
+      hp: 2,
+    })
+    expect(mvu.getMvuData({ type: 'message', message_id: 99 }).stat_data).toEqual({})
+    expect(mvu.getMvuData({ type: 'message', message_id: -99 }).stat_data).toEqual({})
+    expect(mvu.getMvuData({ type: 'chat' }).stat_data).toEqual({ hp: 9 })
+    expect(mvu.getMvuData({ type: 'character' }).stat_data).toEqual({})
+  })
+
+  it('getVariables 区分 global/character/message 作用域，getAllVariables 按层合并', () => {
+    const { sandbox } = makeSandbox(
+      '当前',
+      { stat_data: { hp: 5, chatOnly: 1 } },
+      null,
+      { actions: false, write: true, net: false },
+      {
+        chatId: 'c1',
+        userName: '我',
+        characterName: '甲',
+        messages: [
+          { id: 'm1', role: 'user', text: 'a', statData: { m1: 1, hp: 3 } },
+          { id: 'm2', role: 'assistant', text: 'b', statData: { m2: 2, hp: 4 } },
+        ],
+      }
+    )
+    const getVariables = sandbox.getVariables as (
+      option?: Record<string, unknown>
+    ) => Record<string, unknown>
+    const setGlobalVariable = sandbox.setGlobalVariable as (
+      key: string,
+      value: unknown
+    ) => Promise<boolean>
+    const setVariables = sandbox.setVariables as (
+      value: Record<string, unknown>,
+      option?: Record<string, unknown>
+    ) => unknown
+    void setGlobalVariable('g', 1)
+    setVariables({ c: 2 }, { type: 'character' })
+    expect(getVariables({ type: 'global' })).toEqual({ g: 1 })
+    expect(getVariables({ type: 'character' })).toEqual({ c: 2 })
+    expect(getVariables({ type: 'chat' })).toEqual({ stat_data: { hp: 5, chatOnly: 1 } })
+    expect(getVariables({ type: 'message', message_id: -1 })).toEqual({
+      stat_data: { m2: 2, hp: 4 },
+      display_data: {},
+      delta_data: {},
+      initialized_lorebooks: {},
+    })
+    expect(getVariables({ type: 'message', message_id: 99 }).stat_data).toEqual({})
+    const merged = (sandbox.getAllVariables as () => Record<string, unknown>)()
+    expect(merged).toMatchObject({
+      g: 1,
+      c: 2,
+      stat_data: { hp: 4, chatOnly: 1, m1: 1, m2: 2 },
+    })
+  })
+
+  it('消息级 replaceMvuData 通过 messages-patch 写回并等回执', async () => {
+    const { sandbox, posted, emitMessage } = makeSandbox(
+      '当前',
+      null,
+      null,
+      { actions: false, write: true, net: false },
+      {
+        chatId: 'c1',
+        userName: '我',
+        characterName: '甲',
+        messages: [
+          { id: 'm1', role: 'assistant', text: 'a', statData: { hp: 1 } },
+          { id: 'm2', role: 'user', text: 'b', statData: { hp: 2 } },
+        ],
+      }
+    )
+    const mvu = sandbox.Mvu as {
+      replaceMvuData: (value: unknown, option?: Record<string, unknown>) => Promise<unknown>
+      getMvuData: (option?: Record<string, unknown>) => Record<string, unknown>
+    }
+    const pending = mvu.replaceMvuData(
+      { stat_data: { hp: 8 }, display_data: { 提示: '改' } },
+      { type: 'message', message_id: -1 }
+    )
+    const patch = posted.find((item) => item.type === 'flyai-card-messages-patch')
+    expect(patch?.changes).toEqual([
+      {
+        id: 'm2',
+        data: {
+          stat_data: { hp: 8 },
+          display_data: { 提示: '改' },
+          delta_data: {},
+          initialized_lorebooks: {},
+        },
+      },
+    ])
+    emitMessage({
+      source: sandbox.host,
+      data: { v: 1, type: 'flyai-card-messages-result', id: patch?.id, ok: true, result: { updated: ['m2'] } },
+    })
+    await pending
+    expect(mvu.getMvuData({ type: 'message', message_id: -1 }).stat_data).toEqual({ hp: 8 })
+  })
+
+  it('parseMessage 使用共享解析器并派发 COMMAND_PARSED', () => {
+    const { sandbox } = makeSandbox()
+    const events: unknown[] = []
+    const eventOn = sandbox.eventOn as (
+      event: string,
+      fn: (...args: unknown[]) => void
+    ) => void
+    eventOn('mag_command_parsed', (value) => events.push(value))
+    const mvu = sandbox.Mvu as {
+      parseMessage: (message: string, oldData: unknown) => Record<string, unknown>
+    }
+    const next = mvu.parseMessage("_.set('a.b', 2)\n_.add('list', 'x')", {
+      stat_data: { a: {}, list: ['y'] },
+    })
+    expect(next.stat_data).toEqual({ a: { b: 2 }, list: ['y', 'x'] })
+    expect(next.display_data).toEqual({})
+    expect(events).toHaveLength(1)
+  })
+
+  it('injectPrompts 在沙箱侧求值 filter', () => {
+    const { sandbox, posted } = makeSandbox()
+    const injectPrompts = sandbox.injectPrompts as (
+      prompts: unknown[]
+    ) => { uninject: () => void }
+    const handle = injectPrompts([
+      { id: 'p1', content: '隐藏', filter: () => false },
+      { id: 'p2', content: '显示' },
+    ])
+    const sent = posted.filter((item) => item.type === 'flyai-card-inject-prompts').at(-1)
+    expect(sent?.prompts).toEqual([{ id: 'p2', content: '显示' }])
+    handle.uninject()
+    const remove = posted
+      .filter((item) => item.type === 'flyai-card-inject-prompts')
+      .at(-1)
+    expect(remove?.remove).toEqual(expect.arrayContaining(['p1', 'p2']))
   })
 })

@@ -89,4 +89,39 @@ describe('EJS 子集', () => {
       'text',
     ])
   })
+
+  it('<%% 输出字面 <% ，%%> 输出字面 %>', async () => {
+    expect(await renderEjs('a<%% x %>b', {})).toBe('a<% x %>b')
+    expect(await renderEjs('a<%%>b', {})).toBe('a<%>b')
+    expect(await renderEjs('a%%>b', {})).toBe('a%>b')
+  })
+
+  it('正则字面量 / 模板字符串 / 注释里的 %> 不会提前闭合标签', async () => {
+    const template =
+      '<% const re = /<%/; const s = `%>${1 + 1}`; /* %> */ // %>\n%>' +
+      '<%- re.source %>|<%- s %>'
+    expect(await renderEjs(template, {})).toBe('<%|%>2')
+    expect(await renderEjs('<%= /<%>/.test("<%>") %>', {})).toBe('true')
+    expect(await renderEjs('<% if (true) { // %> comment\n %>ok<% } %>', {})).toBe('ok')
+  })
+
+  it('<#escape-ejs> 同时支持两种闭合写法与未闭合到末尾', async () => {
+    expect(await renderEjs('a<#escape-ejs><% x %><#/escape-ejs>b', {})).toBe('a<% x %>b')
+    expect(await renderEjs('a<#escape-ejs><% x %></#escape-ejs>b', {})).toBe('a<% x %>b')
+    expect(await renderEjs('a<#escape-ejs><% x %>', {})).toBe('a<% x %>')
+  })
+
+  it('嵌入沙箱的运行时源码支持转义标签与正则', async () => {
+    const factory = new Function(`return ${EJS_RUNTIME_SOURCE}`)() as {
+      render: (template: string, context: Record<string, unknown>) => Promise<string>
+      compile: (template: string) => (ctx: Record<string, unknown>) => Promise<string>
+    }
+    expect(await factory.render('x<%% y %>', {})).toBe('x<% y %>')
+    expect(await factory.render('<%= /<%>/.test("<%>") %>', {})).toBe('true')
+    expect(() => factory.compile('a<% if (')).toThrow()
+  })
+
+  it('<%= 默认 HTML 转义', async () => {
+    expect(await renderEjs('<%= v %>', { v: `"x"&<'<` })).toBe('&quot;x&quot;&amp;&lt;&#39;&lt;')
+  })
 })

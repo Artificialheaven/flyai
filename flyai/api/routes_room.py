@@ -242,11 +242,10 @@ def create_room(body: RoomCreate, request: Request):
             us = getattr(sc, "user_settings", None)
             if st_mvu.mvu_active(ch, us, cfg):
                 st_mvu.ensure_session_state(s, ch, user_name="")
-                cur = dict((s.mvu or {}).get("stat_data") or {})
-                cur, _applied, _warns = st_mvu.apply_updates(cur, greeting)
-                s.mvu["stat_data"] = cur
-                # 开场白里的更新块同样落快照，后续 recompute 才不会回退
-                msg.stat_data = copy.deepcopy(cur)
+                mvu_state = s.mvu if isinstance(s.mvu, dict) else {}
+                report = st_mvu.record_message_update(mvu_state, msg)
+                st_mvu.finalize_round_delta(mvu_state, [report])
+                s.mvu = mvu_state
             s.threads[0].messages.append(msg)
     # EJS 输出侧：开场白也可能含模板，标记后由客户端首次打开会话时补渲染
     from ..template import output as template_output

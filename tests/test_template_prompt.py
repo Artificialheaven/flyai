@@ -345,3 +345,184 @@ def test_duplicate_text_shares_one_cell(tmp_path):
 
     out = _run(scenario())
     assert [m.content for m in out] == ["1", "1"]
+
+
+def test_context_includes_initial_variables_from_card_and_decorator(tmp_path):
+    from flyai.lore.models import Character, LoreEntry
+
+    character = Character(
+        name="测试卡",
+        table=[
+            LoreEntry(
+                title="[InitialVariables] 初值",
+                content="hp: 10\nnested:\n  a: 1\n",
+            ),
+            LoreEntry(
+                title="角色初值",
+                content='@@initial_variables\n{"mp": 5, "nested": {"b": 2}}',
+            ),
+        ],
+    )
+    session = _session()
+    run = ChatRun("r1", "u1", "s1")
+    bridge = PromptTemplateBridge(
+        run, session, TemplateVarStore(tmp_path / "template_vars.json"),
+        uid="u1", history=session.messages, char=character,
+    )
+    text = "<%= getvar('hp', {scope: 'initial'}) %>"
+    messages = [_src(text)]
+
+    async def scenario():
+        task = asyncio.ensure_future(bridge.apply(messages))
+        payload = await _wait_event(run, "template_prepare")
+        context = payload["context"]
+        expected = {"hp": 10, "mp": 5, "nested": {"a": 1, "b": 2}}
+        assert context["initial"] == expected
+        assert context["scopes"]["initial"] == expected
+        assert context["last_message_id"] == ""
+        assert context["scopes"]["message"] == {}
+        # 事件负载必须可 JSON 序列化（断线重放会缓存）
+        assert '"hp": 10' in __import__("json").dumps(payload, ensure_ascii=False)
+        _commit(run, payload, {cell_id(text): "10"})
+        return await task
+
+    out = _run(scenario())
+    assert out[0].content == "10"
+    kinds = [item["kind"] for item in bridge.parsed_entries()]
+    assert kinds == ["initial", "initial"]
+
+
+def test_context_initial_merges_session_base_and_ignores_broken_entries(tmp_path):
+    from flyai.lore.models import Character, LoreEntry
+
+    character = Character(
+        name="坏卡",
+        table=[
+            LoreEntry(title="[InitialVariables]", content="broken: [1, 2"),
+            LoreEntry(title="[InitialVariables]", content="good: 1"),
+        ],
+    )
+    session = _session()
+    session.template_vars = {
+        "local": {}, "message": {}, "initial": {"base": True, "good": 0},
+    }
+    run = ChatRun("r1", "u1", "s1")
+    bridge = PromptTemplateBridge(
+        run, session, TemplateVarStore(tmp_path / "template_vars.json"),
+        uid="u1", history=session.messages, char=character,
+    )
+    text = "<%= 1 %>"
+    messages = [_src(text)]
+
+    async def scenario():
+        task = asyncio.ensure_future(bridge.apply(messages))
+        payload = await _wait_event(run, "template_prepare")
+        assert payload["context"]["initial"] == {"base": True, "good": 1}
+        _commit(run, payload, {cell_id(text): "1"})
+        return await task
+
+    out = _run(scenario())
+    assert out[0].content == "1"
+
+
+def test_context_message_scopes_and_last_message_id(tmp_path):
+    m1 = Message(role="user", id="m1", content="你好")
+    m2 = Message(role="assistant", id="m2", content="在的", template_vars={"aff": 2})
+    session = _session([m1, m2])
+    session.template_vars = {"local": {}, "message": {"m1": {"mood": "开心"}}}
+    run = ChatRun("r1", "u1", "s1")
+    bridge = PromptTemplateBridge(
+        run, session, TemplateVarStore(tmp_path / "template_vars.json"),
+        uid="u1", history=session.messages,
+    )
+    text = "<%= 1 %>"
+
+    async def scenario():
+        task = asyncio.ensure_future(bridge.apply([_src(text)]))
+        payload = await _wait_event(run, "template_prepare")
+        context = payload["context"]
+        assert context["last_message_id"] == "m2"
+        assert context["messageId"] == "m2"
+        assert context["scopes"]["message"] == {
+            "m1": {"mood": "开心"},
+            "m2": {"aff": 2},
+        }
+        _commit(run, payload, {cell_id(text): "1"})
+        return await task
+
+    _run(scenario())
+
+
+def test_context_message_scope_filled_for_last_message_when_session_map_empty(tmp_path):
+    m1 = Message(role="user", id="m1", content="你好",
+                 template_vars={"aff": 3})
+    session = _session([m1])
+    session.template_vars = {"local": {}, "message": {}}
+    run = ChatRun("r1", "u1", "s1")
+    bridge = PromptTemplateBridge(
+        run, session, TemplateVarStore(tmp_path / "template_vars.json"),
+        uid="u1", history=session.messages,
+    )
+    text = "<%= 1 %>"
+
+    async def scenario():
+        task = asyncio.ensure_future(bridge.apply([_src(text)]))
+        payload = await _wait_event(run, "template_prepare")
+        context = payload["context"]
+        assert context["last_message_id"] == "m1"
+        assert context["scopes"]["message"] == {"m1": {"aff": 3}}
+        _commit(run, payload, {cell_id(text): "1"})
+        return await task
+
+    _run(scenario())
+
+
+def test_cache_and_initial_ops_are_ignored_and_invalid_rejected(tmp_path):
+    session = _session()
+    run = ChatRun("r1", "u1", "s1")
+    bridge = _bridge(tmp_path, session, run)
+    text = "<%= 1 %>"
+
+    async def scenario():
+        task = asyncio.ensure_future(bridge.apply([_src(text)]))
+        payload = await _wait_event(run, "template_prepare")
+        _commit(run, payload, {cell_id(text): "1"}, ops=[
+            {"op": "vars.set", "scope": "initial", "path": "seed", "value": 9},
+            {"op": "vars.set", "scope": "cache", "path": "tmp", "value": 1},
+            {"op": "vars.set", "scope": "initial", "path": "__proto__", "value": 1},
+            {"op": "vars.set", "scope": "cache", "path": "x"},  # 缺 value
+            {"op": "vars.set", "scope": "local", "path": "ok", "value": True},
+        ])
+        return await task
+
+    _run(scenario())
+    bridge.finalize()
+    assert session.template_vars["local"] == {"ok": True}
+    assert bridge._ops_applied == 1
+    assert bridge._ops_ignored == 2
+    assert bridge._ops_rejected == 2
+    assert "initial" not in session.template_vars or "seed" not in session.template_vars["initial"]
+
+
+def test_finalize_preserves_existing_template_var_keys(tmp_path):
+    session = _session()
+    session.template_vars = {
+        "local": {}, "message": {"m1": {"a": 1}}, "initial": {"seed": 1},
+    }
+    run = ChatRun("r1", "u1", "s1")
+    bridge = _bridge(tmp_path, session, run)
+    text = "<%= 1 %>"
+
+    async def scenario():
+        task = asyncio.ensure_future(bridge.apply([_src(text)]))
+        payload = await _wait_event(run, "template_prepare")
+        _commit(run, payload, {cell_id(text): "1"}, ops=[
+            {"op": "vars.set", "scope": "local", "path": "x", "value": 1},
+        ])
+        return await task
+
+    _run(scenario())
+    bridge.finalize()
+    assert session.template_vars["initial"] == {"seed": 1}
+    assert session.template_vars["message"] == {"m1": {"a": 1}}
+    assert session.template_vars["local"] == {"x": 1}

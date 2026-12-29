@@ -22,8 +22,9 @@ import logging
 from dataclasses import replace
 from typing import Any, Dict, List, Optional, Sequence
 
+from ..template.markers import collect_entries, collect_initial_variables
 from ..template.output import contains_template, strip_template_markers
-from ..template.vars import TemplateOpError, apply_ops
+from ..template.vars import TemplateOpError, apply_ops, json_safe
 
 logger = logging.getLogger("flyai.template")
 
@@ -57,6 +58,16 @@ def _truncate(text: Any, limit: int) -> str:
     if len(value) <= limit:
         return value
     return value[:limit] + "…"
+
+
+def _deep_merge(base: Dict[str, Any], extra: Dict[str, Any]) -> Dict[str, Any]:
+    for key, value in (extra or {}).items():
+        cur = base.get(key)
+        if isinstance(cur, dict) and isinstance(value, dict):
+            _deep_merge(cur, value)
+        else:
+            base[key] = copy.deepcopy(value)
+    return base
 
 
 def _char_view(character: Any) -> Dict[str, Any]:
@@ -129,6 +140,8 @@ class PromptTemplateBridge:
         user: Any = None,
         group: Optional[Sequence[Any]] = None,
         timeout: float = DEFAULT_TIMEOUT,
+        world: Any = None,
+        tables: Optional[Sequence[Any]] = None,
     ):
         self.run = run
         self.session = session
@@ -138,6 +151,11 @@ class PromptTemplateBridge:
             session, "messages", []
         )
         self.timeout = max(0.2, float(timeout))
+        self._char_source = char
+        self._world = world
+        self._extra_tables = list(tables or [])
+        self._initial_cache: Optional[Dict[str, Any]] = None
+        self._parsed_entries_cache: Optional[List[Dict[str, Any]]] = None
         self._char = _char_view(char)
         self._user = _user_view(user)
         self._group = [
@@ -158,6 +176,7 @@ class PromptTemplateBridge:
         self._rendered: Dict[str, str] = {}
         self._ops_applied = 0
         self._ops_rejected = 0
+        self._ops_ignored = 0
         self._dirty_global = False
         self._finalized = False
 
@@ -168,16 +187,117 @@ class PromptTemplateBridge:
         value = (mvu or {}).get("stat_data") if isinstance(mvu, dict) else None
         return value if isinstance(value, dict) else {}
 
+    @staticmethod
+    def _table_of(obj: Any) -> Optional[Sequence[Any]]:
+        if obj is None:
+            return None
+        if isinstance(obj, dict):
+            table = obj.get("table")
+        else:
+            table = getattr(obj, "table", None)
+        return table if isinstance(table, (list, tuple)) else None
+
+    def _entry_tables(self) -> List[Sequence[Any]]:
+        """收集本次会话可见的角色卡/世界书条目表（只读）。"""
+        tables: List[Sequence[Any]] = []
+        seen: set = set()
+        candidates = [
+            self._char_source,
+            getattr(self.session, "character_override", None),
+            getattr(self.session, "world_override", None),
+            self._world,
+        ]
+        for candidate in candidates:
+            table = self._table_of(candidate)
+            if not table:
+                continue
+            key = id(table)
+            if key in seen:
+                continue
+            seen.add(key)
+            tables.append(table)
+        for extra in self._extra_tables:
+            if isinstance(extra, (list, tuple)):
+                key = id(extra)
+                if key in seen:
+                    continue
+                seen.add(key)
+                tables.append(extra)
+        return tables
+
+    def parsed_entries(self) -> List[Dict[str, Any]]:
+        """解析角色卡/世界书条目的 ST 标记（返回结构化列表，当前只读）。"""
+        if self._parsed_entries_cache is None:
+            try:
+                self._parsed_entries_cache = collect_entries(self._entry_tables())
+            except Exception:  # 解析异常不能阻断生成
+                logger.exception("解析模板条目标记失败")
+                self._parsed_entries_cache = []
+        return copy.deepcopy(self._parsed_entries_cache)
+
+    def initial_variables(self) -> Dict[str, Any]:
+        """``initial`` 作用域：会话已有初值 + 角色卡/世界书中的初始变量条目。"""
+        if self._initial_cache is not None:
+            return copy.deepcopy(self._initial_cache)
+        merged: Dict[str, Any] = {}
+        try:
+            vars_ = getattr(self.session, "template_vars", None)
+            base = vars_.get("initial") if isinstance(vars_, dict) else None
+            if isinstance(base, dict):
+                merged = copy.deepcopy(json_safe(base))
+            parsed, errors = collect_initial_variables(self._entry_tables())
+            for error in errors:
+                logger.warning("模板初始变量条目解析失败（已忽略）：%s", error)
+            _deep_merge(merged, parsed)
+        except Exception:  # noqa: BLE001 - 未知/异常不阻断生成
+            logger.exception("读取模板初始变量失败")
+        self._initial_cache = json_safe(merged) or {}
+        return copy.deepcopy(self._initial_cache)
+
+    def _message_scopes(self) -> tuple:
+        """读取会话/消息级模板变量，返回 (message_scopes, last_message_id)。"""
+        session_vars = getattr(self.session, "template_vars", None)
+        raw_map = session_vars.get("message") if isinstance(session_vars, dict) else None
+        scopes: Dict[str, Any] = {}
+        if isinstance(raw_map, dict):
+            for key, value in raw_map.items():
+                if isinstance(key, str) and isinstance(value, dict):
+                    scopes[key] = copy.deepcopy(json_safe(value))
+        history = list(self.history or [])
+        last = history[-1] if history else None
+        last_id = str(getattr(last, "id", "") or "") if last is not None else ""
+        for message in history:
+            mid = str(getattr(message, "id", "") or "")
+            if not mid or mid in scopes:
+                continue
+            mv = getattr(message, "template_vars", None)
+            if isinstance(mv, dict) and mv:
+                scopes[mid] = copy.deepcopy(json_safe(mv))
+        if last_id and last_id not in scopes:
+            mv = getattr(last, "template_vars", None) if last is not None else None
+            if isinstance(mv, dict) and (mv or not scopes):
+                scopes[last_id] = copy.deepcopy(json_safe(mv))
+            elif not scopes:
+                scopes[last_id] = {}
+        return scopes, last_id
+
     def _context(self) -> Dict[str, Any]:
         author = (getattr(self.session, "attributes", None) or {}).get("author") or {}
         phone_mainline = author.get("phone_mainline")
-        return {
+        initial = self.initial_variables()
+        message_scopes, last_message_id = self._message_scopes()
+        context = {
             # 深拷贝：事件会缓存在 run 里供断线重放，不能在 apply_ops 时被改掉
             "scopes": {
-                "message": {},
+                "message": message_scopes,
                 "local": copy.deepcopy(self._local),
                 "global": copy.deepcopy(self._global),
+                "initial": copy.deepcopy(initial),
             },
+            # 同时提供顶层键，便于按 initial / scopes.initial 两种约定读取
+            "initial": copy.deepcopy(initial),
+            "last_message_id": last_message_id,
+            "messageId": last_message_id,
             "readonly": {"stat_data": copy.deepcopy(self._stat_data())},
             "defaultScope": "local",
             "escapeOutput": False,
@@ -188,6 +308,8 @@ class PromptTemplateBridge:
             # 卡片手机模块通过 DALPhoneMainline.read() 注入主线往来
             "phoneMainline": phone_mainline if isinstance(phone_mainline, str) else "",
         }
+        # 保证事件负载可 JSON 序列化（异常值/日期等不会破坏 SSE 缓存）
+        return json_safe(context)
 
     def _version(self) -> str:
         raw = json.dumps(
@@ -323,9 +445,27 @@ class PromptTemplateBridge:
             if not isinstance(raw, dict):
                 self._ops_rejected += 1
                 continue
+            raw_scope = str(raw.get("scope") or "").strip()
+            if raw_scope in ("initial", "cache"):
+                # initial 只读 / cache 仅渲染期：校验路径与值后忽略，不落盘
+                try:
+                    apply_ops(
+                        [raw],
+                        local={},
+                        message={},
+                        global_vars={},
+                        default_scope="local",
+                        initial={},
+                        cache={},
+                    )
+                except TemplateOpError:
+                    self._ops_rejected += 1
+                else:
+                    self._ops_ignored += 1
+                continue
             # 提示词侧没有单条消息作用域：message 写入并入 local
             item = raw
-            if str(raw.get("scope") or "") == "message":
+            if raw_scope == "message":
                 item = dict(raw, scope="local")
             try:
                 local, _message, gvars = apply_ops(
@@ -340,8 +480,7 @@ class PromptTemplateBridge:
                 self._ops_rejected += 1
                 continue
             self._local = local
-            # apply_ops 顶层浅拷贝，嵌套路径会原地改 self._global；
-            # 因此按 op 的 scope 直接标记脏，不能靠比较引用判断。
+            # apply_ops 返回新对象；按 op 的 scope 标记 global 脏
             if str(item.get("scope") or "") == "global":
                 self._dirty_global = True
             self._global = gvars
@@ -388,12 +527,12 @@ class PromptTemplateBridge:
             return
         current = getattr(self.session, "template_vars", None)
         current = current if isinstance(current, dict) else {}
-        self.session.template_vars = {
-            "local": self._local,
-            "message": current.get("message") if isinstance(
-                current.get("message"), dict
-            ) else {},
-        }
+        merged_vars = dict(current)
+        merged_vars["local"] = self._local
+        merged_vars["message"] = current.get("message") if isinstance(
+            current.get("message"), dict
+        ) else {}
+        self.session.template_vars = merged_vars
         if self._dirty_global:
             try:
                 self.store.save(self._global)

@@ -58,6 +58,7 @@ import { regionCodes, getRegionName, provinces } from '../../services/location.j
 import {
   isChineseBrowser,
   setEnterToSend,
+  setDndMode,
   setLocale,
   setLocation,
   setThemePreference,
@@ -320,6 +321,7 @@ const SettingsContent = () => {
             <LocaleSetting />
             <TtsVoiceSetting />
             <EnterToSendSetting />
+        <DndModeSetting />
             <LocationSetting />
             <GitHubSetting />
             <PocUpdateSetting />
@@ -843,6 +845,26 @@ const EnterToSendSetting = () => {
           checked={enterToSend}
           label={t('settingsEnterToSend')}
           onChange={setEnterToSend}
+        />
+      }
+    />
+  )
+}
+
+/** 勿扰模式：自动同意卡片网络/动作/写入/静默生成等确认弹窗 */
+const DndModeSetting = () => {
+  const t = useTranslate()
+  const dndMode = useSettings((state) => state.dndMode)
+  return (
+    <SettingCell
+      label={t('settingsDndMode')}
+      description={t(dndMode ? 'settingsDndModeDescOn' : 'settingsDndModeDescOff')}
+      status={null}
+      action={
+        <Toggle
+          checked={dndMode}
+          label={t('settingsDndMode')}
+          onChange={setDndMode}
         />
       }
     />

@@ -102,6 +102,7 @@ import {
   type ConfirmTicket,
 } from '../../services/st/cardConfirmQueue.js'
 import { useTranslate } from '../../i18n/index.js'
+import { isDndMode } from '../../services/settings.js'
 import { IconButton } from '../base/IconButton.js'
 import { showToast } from '../base/toastState.js'
 import {
@@ -419,8 +420,13 @@ export const CardAppFrame = memo(function CardAppFrame({
     (
       request: CardConfirmRequest,
       options?: { onAllowAll?: () => void; skipIf?: () => boolean }
-    ): Promise<boolean> =>
-      new Promise((resolve) => {
+    ): Promise<boolean> => {
+      // 勿扰模式：卡片发起的网络/动作/写入确认全部自动同意，不占用
+      // 全局确认队列，也不展示 CardActionDialog。
+      if (isDndMode()) {
+        return Promise.resolve(true)
+      }
+      return new Promise((resolve) => {
         const ticket = acquireCardConfirm()
         confirmTicketsRef.current.add(ticket)
         ticket.ready
@@ -450,7 +456,8 @@ export const CardAppFrame = memo(function CardAppFrame({
             confirmTicketsRef.current.delete(ticket)
             resolve(false)
           })
-      }),
+      })
+    },
     []
   )
 

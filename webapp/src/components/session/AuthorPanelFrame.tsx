@@ -14,6 +14,7 @@ import {
   writeSessionWorld,
 } from '../../services/flyai/st.js'
 import { setDraftText } from '../../services/chat/drafts.js'
+import { isDndMode } from '../../services/settings.js'
 import {
   continueReply,
   generateCardReply,
@@ -161,11 +162,17 @@ export const AuthorPanelFrame = memo(function AuthorPanelFrame({
   const latestRef = useRef({ variables, messages })
   latestRef.current = { variables, messages }
 
-  const askConfirm = (request: CardConfirmRequest): Promise<boolean> =>
-    new Promise((resolve) => {
+  const askConfirm = (request: CardConfirmRequest): Promise<boolean> => {
+    // 勿扰模式：卡片发起的网络/写入/静默生成等确认弹窗全部自动同意，
+    // 既不占用全局确认队列，也不渲染 CardActionDialog。
+    if (isDndMode()) {
+      return Promise.resolve(true)
+    }
+    return new Promise((resolve) => {
       confirmResolve.current = resolve
       setConfirmRequest(request)
     })
+  }
 
   const finishConfirm = (ok: boolean) => {
     const resolve = confirmResolve.current
@@ -497,11 +504,100 @@ export const AuthorPanelFrame = memo(function AuthorPanelFrame({
         setDraftText(sessionId, String(data.text ?? ''))
         return
       }
-      if (data.type === AUTHOR_MSG_WRITE && data.stat_data && typeof data.stat_data === 'object') {
-        queueWrite(
-          typeof data.id === 'string' ? data.id : '',
-          data.stat_data as Record<string, unknown>
-        )
+      if (data.type === AUTHOR_MSG_WRITE) {
+        const writeData = data as {
+          id?: unknown
+          scope?: unknown
+          messageId?: unknown
+          message_backend_id?: unknown
+          stat_data?: unknown
+          data?: unknown
+        }
+        const id = typeof writeData.id === 'string' ? writeData.id : ''
+        const scope = String(writeData.scope ?? 'chat')
+        const stat =
+          writeData.stat_data && typeof writeData.stat_data === 'object'
+            ? (writeData.stat_data as Record<string, unknown>)
+            : null
+        const envelope =
+          writeData.data && typeof writeData.data === 'object'
+            ? (writeData.data as Record<string, unknown>)
+            : null
+        if (scope === 'message') {
+          if (!id) {
+            return
+          }
+          const messageId = Number(writeData.messageId)
+          const local = Number.isFinite(messageId)
+            ? latestRef.current.messages[messageId]
+            : undefined
+          const backendId =
+            typeof writeData.message_backend_id === 'string' &&
+            writeData.message_backend_id
+              ? writeData.message_backend_id
+              : local && typeof local.id === 'string'
+                ? local.id
+                : ''
+          const payloadData = envelope ?? (stat ? { stat_data: stat } : null)
+          if (!payloadData) {
+            postWriteResult(id, { ok: false, error: 'invalid-message-data' })
+            return
+          }
+          if (!sessionId || !canWrite) {
+            postWriteResult(id, { ok: false, error: 'read-only' })
+            return
+          }
+          if (!backendId) {
+            // 本地镜像没有后端消息 id：尽力回退会话级写入，但如实回报消息写回失败。
+            const fallbackStat = stat ?? payloadData.stat_data
+            beginBusy()
+            void writeSessionMvu(sessionId, {
+              mode: 'replace',
+              stat_data:
+                fallbackStat && typeof fallbackStat === 'object'
+                  ? (fallbackStat as Record<string, unknown>)
+                  : {},
+              thread_id: threadId,
+            })
+              .catch(() => undefined)
+              .finally(() => {
+                endBusy()
+                postWriteResult(id, { ok: false, error: 'message-id-missing' })
+              })
+            return
+          }
+          beginBusy()
+          void request<{ updated?: string[] }>(
+            `/api/sessions/${encodeURIComponent(sessionId)}/st/messages`,
+            {
+              method: 'PATCH',
+              body: JSON.stringify({
+                thread_id: threadId,
+                changes: [{ id: backendId, data: payloadData }],
+                creates: [],
+              }),
+            }
+          )
+            .then((result) => {
+              const updated = Array.isArray(result?.updated) ? result.updated : []
+              if (updated.includes(backendId)) {
+                postWriteResult(id, { ok: true })
+              } else {
+                postWriteResult(id, { ok: false, error: 'message-not-found' })
+              }
+            })
+            .catch((error) => {
+              postWriteResult(id, {
+                ok: false,
+                error: error instanceof Error ? error.message : String(error),
+              })
+            })
+            .finally(endBusy)
+          return
+        }
+        if (stat) {
+          queueWrite(id, stat)
+        }
         return
       }
       if (data.type === AUTHOR_MSG_WRITE_WORLD && canWrite && sessionId && Array.isArray((data as { entries?: unknown }).entries)) {

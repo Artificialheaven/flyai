@@ -104,12 +104,12 @@ describe('applyRegexScripts', () => {
       {
         findRegex: '<X/>',
         replaceString:
-          "<div>$&</div><script>const c = '\$'; const k = x !== '\$' && y;</script>",
+          "<div>$&</div><script>const c = '\\$'; const k = x !== '\\$' && y;</script>",
       },
     ])
     const out = applyRegexScripts('<p><X/></p>', scripts, { placement: 2 })
     expect(out).toContain('<div><X/></div>')
-    expect(out).toContain("const c = '$'; const k = x !== '$' && y;")
+    expect(out).toContain("const c = '\\$'; const k = x !== '\\$' && y;")
   })
 
   it('展开 $1/$&/$<name>/$$', () => {

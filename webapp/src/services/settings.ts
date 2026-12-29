@@ -22,6 +22,8 @@ type Settings = {
   activeImageModelId: string | null
   /** 回车发送：开=Enter 发送、Ctrl/Shift+Enter 换行；关=Enter 换行、Ctrl/Shift+Enter 发送 */
   enterToSend: boolean
+  /** 勿扰模式：自动同意卡片的本机授权弹窗（网络/动作/写入/静默生成），不再逐次确认 */
+  dndMode: boolean
 }
 
 const KEYS = {
@@ -35,6 +37,7 @@ const KEYS = {
   activeProviderId: 'chat-demo:active-provider',
   activeImageModelId: 'chat-demo:active-image-model',
   enterToSend: 'chat-demo:enter-to-send',
+  dndMode: 'chat-demo:dnd-mode',
 } as const
 
 const read = (key: string) => {
@@ -113,6 +116,8 @@ export const useSettings = create<Settings>(() => ({
   activeImageModelId: read(KEYS.activeImageModelId),
   // 未保存过时默认开启，保持现有 Enter 发送习惯
   enterToSend: read(KEYS.enterToSend) !== 'false',
+  // 勿扰模式默认开启：卡片授权弹窗自动同意，可在设置中关闭
+  dndMode: read(KEYS.dndMode) !== 'false',
 }))
 
 export const setLocale = (locale: Locale) => {
@@ -165,4 +170,12 @@ export const setActiveImageModelId = (activeImageModelId: string | null) => {
 export const setEnterToSend = (enterToSend: boolean) => {
   write(KEYS.enterToSend, String(enterToSend))
   useSettings.setState({ enterToSend })
+}
+
+/** 勿扰模式当前是否开启（非 React 环境读取，供卡片确认闸门使用） */
+export const isDndMode = (): boolean => useSettings.getState().dndMode
+
+export const setDndMode = (dndMode: boolean) => {
+  write(KEYS.dndMode, String(dndMode))
+  useSettings.setState({ dndMode })
 }

@@ -1246,11 +1246,24 @@ def _merge_continue_reply(thread, target, history, turn_start, base,
     if delta:
         target.content = (base or "") + delta
         if mvu_on:
-            cur = (target.stat_data
-                   or (session.mvu or {}).get("stat_data") or {})
-            new_state, _applied, _warns = st_mvu.apply_updates(cur, delta)
+            mvu_state = session.mvu if isinstance(session.mvu, dict) else {}
+            cur = (target.stat_data or mvu_state.get("stat_data") or {})
+            report = st_mvu.parse_message_updates(
+                delta, cur, meta=mvu_state.get("meta"),
+            )
+            new_state = copy.deepcopy(report["stat_data"])
             target.stat_data = copy.deepcopy(new_state)
-            session.mvu["stat_data"] = copy.deepcopy(new_state)
+            target.display_data = copy.deepcopy(report["display_data"])
+            target.delta_data = copy.deepcopy(report["delta_data"])
+            if not isinstance(mvu_state.get("initialized_lorebooks"), dict):
+                mvu_state["initialized_lorebooks"] = {}
+            target.initialized_lorebooks = copy.deepcopy(
+                mvu_state["initialized_lorebooks"]
+            )
+            mvu_state["stat_data"] = copy.deepcopy(new_state)
+            mvu_state["display_data"] = copy.deepcopy(report["display_data"])
+            mvu_state["delta_data"] = copy.deepcopy(report["delta_data"])
+            session.mvu = mvu_state
         versions.sync_active_reply(thread, target)
     # 续写的 tok/s 并入原消息：上下文回读时展示整条回复的整体速度
     extra_tokens = sum(
@@ -1885,17 +1898,18 @@ async def submit_chat(state, sc, req: ChatRequest, run_manager=None):
             for m in session.messages[recall_head:]:
                 if m.role == "assistant":
                     m.character_id = session.character_id or ""
-            # P4 MVU：应用本轮助手消息里的 <UpdateVariable>，逐条写 stat_data 快照
+            # P4 MVU：应用本轮助手消息里的 <UpdateVariable>，逐条写信封快照
             if mvu_on:
                 # 先按幸存消息重算基准（编辑/重生成/撤回后旧更新不沿用）
                 st_mvu.recompute_state(session, session.messages)
-                cur = dict((session.mvu or {}).get("stat_data") or {})
+                mvu_state = session.mvu if isinstance(session.mvu, dict) else {}
+                reports = []
                 for m in session.messages[recall_head:]:
                     if m.role != "assistant" or not (m.content or "").strip():
                         continue
-                    cur, _applied, _warns = st_mvu.apply_updates(cur, m.content)
-                    m.stat_data = copy.deepcopy(cur)
-                session.mvu["stat_data"] = cur
+                    reports.append(st_mvu.record_message_update(mvu_state, m))
+                st_mvu.finalize_round_delta(mvu_state, reports)
+                session.mvu = mvu_state
             # 召回条目随最终 assistant 消息持久化（仅前端展示，不回灌模型）
             _attach_recall(session.messages, recall_head, "", recall_items)
             # EJS 提示词侧：变量 ops 在生成成功后随会话一起落盘
@@ -2973,20 +2987,21 @@ async def _chat_in_thread(state, sc, session, req: ChatRequest, provider=None,
                             provider=spk_provider,
                             had_pending=had_pending_now,
                         )
-            # P4 MVU：本轮新消息应用变量更新并逐条写快照（仅载体卡的消息）
+            # P4 MVU：本轮新消息应用变量更新并逐条写信封快照（仅载体卡的消息）
             if mvu_on:
                 # 先按幸存消息重算基准（编辑/重生成/撤回后旧更新不沿用）
                 st_mvu.recompute_state(session, history)
-                cur = dict((session.mvu or {}).get("stat_data") or {})
+                mvu_state = session.mvu if isinstance(session.mvu, dict) else {}
+                reports = []
                 for m in history[turn_start:]:
                     if m.role != "assistant" or not (m.content or "").strip():
                         continue
                     mid = getattr(m, "character_id", "") or ""
                     if mid and mvu_char_id and mid != mvu_char_id:
                         continue
-                    cur, _applied, _warns = st_mvu.apply_updates(cur, m.content)
-                    m.stat_data = copy.deepcopy(cur)
-                session.mvu["stat_data"] = cur
+                    reports.append(st_mvu.record_message_update(mvu_state, m))
+                st_mvu.finalize_round_delta(mvu_state, reports)
+                session.mvu = mvu_state
             # P3 第一人称自我记忆：每请求一次（全局视角，不按座位重复）。
             # 与最后一位发言者的心情判定一起放到后台，终态帧后不再占会话锁。
             room_transcript = transcript_from_history(history)

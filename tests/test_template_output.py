@@ -285,3 +285,90 @@ def test_route_commit_requires_enabled(tmp_path):
             request,
         )
     assert exc.value.status_code == 403
+
+
+def test_apply_output_commit_atomic_when_later_op_invalid():
+    session = _session()
+    message = _message(session)
+    mark_pending_output(session, True)
+    session.template_vars = {
+        "local": {"nested": {"v": 1}},
+        "message": {"a1": {"m": {"v": 1}}},
+        "initial": {"seed": 1},
+    }
+    with pytest.raises(Exception):
+        apply_output_commit(
+            session,
+            message,
+            {
+                "content": "不应生效",
+                "raw_hash": message_hash(message),
+                "render_id": "r-atomic",
+                "ops": [
+                    {"op": "vars.set", "scope": "local",
+                     "path": "nested.v", "value": 99},
+                    {"op": "vars.set", "scope": "message",
+                     "path": "m.v", "value": 99},
+                    {"op": "vars.set", "scope": "local",
+                     "path": "x", "value": float("nan")},
+                ],
+            },
+            global_vars={"g": {"v": 1}},
+        )
+    assert session.template_vars["local"] == {"nested": {"v": 1}}
+    assert session.template_vars["message"] == {"a1": {"m": {"v": 1}}}
+    assert session.template_vars["initial"] == {"seed": 1}
+    assert message.template_rendered is False
+    assert message.content == message.raw_content
+
+
+def test_apply_output_commit_ignores_initial_and_cache_ops_preserving_initial():
+    session = _session()
+    message = _message(session)
+    mark_pending_output(session, True)
+    session.template_vars = {"local": {}, "message": {}, "initial": {"seed": 1}}
+    result = apply_output_commit(
+        session,
+        message,
+        {
+            "content": "已渲染",
+            "raw_hash": message_hash(message),
+            "render_id": "r-scope",
+            "ops": [
+                {"op": "vars.set", "scope": "initial", "path": "seed", "value": 2},
+                {"op": "vars.set", "scope": "cache", "path": "tmp", "value": 1},
+                {"op": "vars.set", "scope": "local", "path": "ok", "value": True},
+            ],
+        },
+        global_vars={},
+    )
+    assert result["ok"] is True
+    assert session.template_vars["local"] == {"ok": True}
+    assert session.template_vars["initial"] == {"seed": 1}
+    assert "cache" not in session.template_vars
+
+
+def test_render_entry_helpers_read_and_compose_without_side_effects():
+    from flyai.lore.models import LoreEntry
+    from flyai.template.output import (
+        collect_render_templates,
+        compose_render_output,
+        render_templates_text,
+    )
+
+    tables = [[
+        LoreEntry(title="[RENDER:AFTER]尾", content="尾模板", insert_order=20),
+        LoreEntry(title="[RENDER:BEFORE]头", content="头模板", insert_order=10),
+        LoreEntry(title="普通", content="不进输出"),
+    ]]
+    entries = collect_render_templates(tables)
+    assert [item["position"] for item in entries] == ["before", "after"]
+    assert [item["content"] for item in entries] == ["头模板", "尾模板"]
+    assert render_templates_text(tables, position="after") == "尾模板"
+    before = render_templates_text(tables, position="before")
+    after = render_templates_text(tables, position="after")
+    assert compose_render_output("正文", before=before, after=after) == (
+        "头模板\n\n正文\n\n尾模板"
+    )
+    assert compose_render_output("正文") == "正文"
+    assert collect_render_templates("坏输入") == []

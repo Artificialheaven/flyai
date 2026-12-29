@@ -14,6 +14,7 @@ import uuid
 from typing import Any, Dict, Iterable, List, Optional
 
 from ..schemas import Message
+from .markers import collect_render_entries
 from .vars import TemplateOpError, apply_ops
 
 TEMPLATE_MARK = "<%"
@@ -109,10 +110,10 @@ def _write_scopes(
         message_map[mid] = message
     else:
         message_map.pop(mid, None)
-    session.template_vars = {
-        "local": local or {},
-        "message": message_map,
-    }
+    updated = dict(current)
+    updated["local"] = local or {}
+    updated["message"] = message_map
+    session.template_vars = updated
 
 
 def apply_output_commit(
@@ -207,3 +208,52 @@ def strip_template_markers(text: str) -> str:
 
 def dump_global_vars(vars_: Dict[str, Any]) -> str:
     return json.dumps(vars_ or {}, ensure_ascii=False, sort_keys=True)
+
+
+# ---- [RENDER:BEFORE/AFTER] 输出侧注入基础能力（纯函数） ----
+#
+# 当前客户端协议只提交消息自身模板的渲染结果；这里先提供条目读取与拼接
+# helper，供后续把 [RENDER] 条目并入输出侧 prepare/commit 链路时复用。
+# 注意：尚未自动接入 routes_template / 客户端补渲染流程。
+
+
+def collect_render_templates(
+    tables: Any, position: Optional[str] = None
+) -> List[Dict[str, Any]]:
+    """读取角色卡/世界书条目里的 ``[RENDER:*]`` / ``@@render_*`` 模板。"""
+    try:
+        return collect_render_entries(tables, position=position)
+    except Exception:  # 解析异常不能阻断输出提交
+        return []
+
+
+def render_templates_text(
+    tables: Any = None,
+    *,
+    entries: Optional[Iterable[Dict[str, Any]]] = None,
+    position: Optional[str] = None,
+) -> str:
+    """把匹配的 RENDER 条目模板按顺序拼成文本（未命中返回空串）。"""
+    if entries is None:
+        entries = collect_render_templates(tables, position=position)
+    parts = []
+    for item in entries or []:
+        if not isinstance(item, dict):
+            continue
+        if position is not None and item.get("position") != position:
+            continue
+        text = item.get("content") or item.get("template") or ""
+        if isinstance(text, str) and text.strip():
+            parts.append(text)
+    return "\n\n".join(parts)
+
+
+def compose_render_output(
+    message_content: str, before: str = "", after: str = ""
+) -> str:
+    """按 BEFORE → 消息 → AFTER 的顺序拼接输出侧内容（空块自动省略）。"""
+    parts: List[str] = []
+    for part in (before, message_content, after):
+        if isinstance(part, str) and part:
+            parts.append(part)
+    return "\n\n".join(parts)

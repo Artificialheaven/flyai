@@ -99,6 +99,10 @@ class Message:
     # MVU 变量快照：该条助手消息生成后的 stat_data；用于回退/重算当前状态。
     # 非 MVU 会话保持 None（旧数据兼容）
     stat_data: Optional[Dict[str, Any]] = None
+    # MVU 信封附加字段（上游 MvuData 形状）：本轮展示文本、变化明细与已初始化世界书
+    display_data: Optional[Dict[str, Any]] = None
+    delta_data: Optional[Dict[str, Any]] = None
+    initialized_lorebooks: Optional[Dict[str, Any]] = None
     # 消息来源：空串=用户/AI 正常产生；"card"=酒馆卡沙箱在用户确认下发起
     origin: str = ""
     # EJS 模板（方案 B）：原文、是否已由客户端渲染、该消息的 message 作用域变量
@@ -139,6 +143,9 @@ class Message:
             "images": [i.to_dict() for i in self.images] if self.images else None,
             "tombstone": self.tombstone,
             "stat_data": self.stat_data,
+            "display_data": self.display_data,
+            "delta_data": self.delta_data,
+            "initialized_lorebooks": self.initialized_lorebooks,
             "origin": self.origin,
             "raw_content": self.raw_content,
             "template_rendered": self.template_rendered,
@@ -175,6 +182,9 @@ class Message:
             ),
             tombstone=data.get("tombstone"),
             stat_data=data.get("stat_data"),
+            display_data=data.get("display_data"),
+            delta_data=data.get("delta_data"),
+            initialized_lorebooks=data.get("initialized_lorebooks"),
             origin=data.get("origin") or "",
             raw_content=data.get("raw_content"),
             template_rendered=data.get("template_rendered"),

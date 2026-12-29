@@ -221,4 +221,102 @@ describe('EjsTemplate 兼容层', () => {
     EjsTemplate.resetFeatures()
     expect(EjsTemplate.getFeatures().generate_enabled).toBe(true)
   })
+
+  it('prepareContext 与 allVariables 合并 global/chat/message 并支持 last_message_id', async () => {
+    const sandbox = baseHost()
+    sandbox.TavernHelper.getGlobalVariables = () => ({ g: 1, shared: 'global' })
+    sandbox.TavernHelper.getAllVariables = () => ({ chat: 1, shared: 'chat' })
+    const original = sandbox.SillyTavern.getContext
+    sandbox.SillyTavern.getContext = () => ({
+      ...original(),
+      chat: [
+        { mes: '0', variables: { stat_data: { m: 1, shared: 'm0' } } },
+        { mes: '1', variables: { stat_data: { m: 2, shared: 'm1' } } },
+      ],
+    })
+    runSnapshot(sandbox)
+    const context = vm.createContext(sandbox)
+    vm.runInContext(buildEjsTemplateSource(), context)
+    const EjsTemplate = sandbox.EjsTemplate as {
+      allVariables: (end?: number) => Record<string, unknown>
+      prepareContext: (
+        extra?: Record<string, unknown>,
+        lastMessageId?: number
+      ) => Promise<Record<string, unknown>>
+    }
+    const all = EjsTemplate.allVariables()
+    expect(all.g).toBe(1)
+    expect(all.chat).toBe(1)
+    expect(all.stat_data).toEqual({ m: 2, shared: 'm1' })
+    const first = EjsTemplate.allVariables(0)
+    expect(first.g).toBe(1)
+    expect(first.chat).toBe(1)
+    expect(first.stat_data).toEqual({ m: 1, shared: 'm0' })
+    const env = await EjsTemplate.prepareContext({ extra: 1 }, 0)
+    expect(env.extra).toBe(1)
+    expect(env.char).toBe('十香')
+    expect(env.user).toBe('士道')
+    expect(env.lastMessageId).toBe(0)
+    expect(env.stat_data).toEqual({ m: 1, shared: 'm0' })
+    expect(env.variables).toEqual(
+      expect.objectContaining({
+        g: 1,
+        chat: 1,
+        stat_data: { m: 1, shared: 'm0' },
+      })
+    )
+    const envAll = await EjsTemplate.prepareContext({}, 1)
+    expect(envAll.lastMessageId).toBe(1)
+    expect((envAll.variables as Record<string, unknown>).stat_data).toEqual({
+      m: 2,
+      shared: 'm1',
+    })
+  })
+
+  it('getSyntaxErrorInfo 检查语法，compileTemplate 支持 escaper，并导出工具函数', async () => {
+    const sandbox = baseHost()
+    runSnapshot(sandbox)
+    const context = vm.createContext(sandbox)
+    vm.runInContext(buildEjsTemplateSource(), context)
+    const EjsTemplate = sandbox.EjsTemplate as {
+      compileTemplate: (
+        code: string,
+        options: Record<string, unknown>,
+        locals?: Record<string, unknown>
+      ) => Promise<(ctx: Record<string, unknown>) => Promise<string>>
+      getSyntaxErrorInfo: (code: string, maxLines?: number) => Promise<string>
+      setFeatures: (patch: Record<string, unknown>) => void
+      parseJSON: (text: string) => unknown
+      jsonPatch: (dest: unknown, change: unknown[]) => unknown
+      saveVariables: () => Promise<boolean>
+      refreshWorldInfo: () => Promise<unknown>
+      defines: Record<string, unknown>
+      initialVariables: Record<string, unknown>
+    }
+    expect(await EjsTemplate.getSyntaxErrorInfo('<%= 1 + 1 %>')).toBe('')
+    const bad = await EjsTemplate.getSyntaxErrorInfo('<% if ( %>', 2)
+    expect(bad).not.toBe('')
+    expect(bad).toMatch(/SyntaxError|Unexpected|未闭合/)
+    const compiled = await EjsTemplate.compileTemplate(
+      '<%= x %>',
+      { escaper: (value: unknown) => `[${String(value)}]` },
+      { x: '<b>' }
+    )
+    expect(await compiled({ x: '<b>' })).toBe('[<b>]')
+    EjsTemplate.setFeatures({ with_context_disabled: true })
+    const degraded = await EjsTemplate.compileTemplate('<%= char %>', {}, { char: 'X' })
+    expect(await degraded({})).toBe('X')
+    expect(EjsTemplate.parseJSON('{"a":1,}')).toEqual({ a: 1 })
+    const source = { a: 1 }
+    const patched = EjsTemplate.jsonPatch(source, [
+      { op: 'replace', path: '/a', value: 2 },
+      { op: 'add', path: '/b', value: 3 },
+    ])
+    expect(patched).toEqual({ a: 2, b: 3 })
+    expect(source).toEqual({ a: 1 })
+    expect(EjsTemplate.defines).toEqual({})
+    expect(EjsTemplate.initialVariables).toEqual({})
+    expect(await EjsTemplate.saveVariables()).toBe(true)
+    expect(await EjsTemplate.refreshWorldInfo()).toBe(true)
+  })
 })
