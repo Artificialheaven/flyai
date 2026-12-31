@@ -1191,6 +1191,51 @@ const buildShim = ({
     emit(MVU_EVENTS.SINGLE_VARIABLE_UPDATED, null, null, null, clone(after.stat_data || {}));
     emit(MVU_EVENTS.VARIABLE_UPDATE_ENDED, clone(after), clone(before));
   }
+  // 生成结束后宿主推送新变量快照时，补齐上游的 MVU 生成链路事件：
+  // VARIABLE_UPDATE_STARTED -> COMMAND_PARSED -> BEFORE_MESSAGE_UPDATE
+  // -> SINGLE_VARIABLE_UPDATED -> VARIABLE_UPDATE_ENDED。
+  function mvuChangedMessages(previousCount, incomingMessages){
+    var changed = [];
+    if (!incomingMessages || previousCount <= 0) return changed;
+    var start = Math.max(0, previousCount - 1);
+    for (var index = start; index < incomingMessages.length; index += 1) {
+      var message = incomingMessages[index] || {};
+      if (message.role !== 'assistant') continue;
+      var old = MESSAGES[index];
+      var nextText = String(message.text || '');
+      if (old && old.role === 'assistant' && String(old.text || '') === nextText) continue;
+      changed.push({ index: index, text: nextText });
+    }
+    return changed;
+  }
+  function emitMvuGenerationEvents(changed, beforeVariables, nextVariables){
+    if (!changed.length) return;
+    var hasStat = beforeVariables && beforeVariables.stat_data &&
+      typeof beforeVariables.stat_data === 'object';
+    for (var index = 0; index < changed.length; index += 1) {
+      var item = changed[index];
+      var commands = [];
+      if (hasStat && item.text) {
+        try {
+          STCORE.parseMvuMessage(item.text, beforeVariables, validateStatData);
+          commands = clone(STCORE._lastParsedCommands || []);
+        } catch (e) {
+          commands = [];
+        }
+      }
+      emit(MVU_EVENTS.COMMAND_PARSED, clone(beforeVariables), commands, item.text);
+    }
+    CHAT_VARIABLES = nextVariables;
+    for (var position = 0; position < changed.length; position += 1) {
+      var entry = changed[position];
+      emit(MVU_EVENTS.BEFORE_MESSAGE_UPDATE, {
+        variables: clone(chatMvuData()),
+        message_id: entry.index,
+        swipe_id: 0,
+        message_content: entry.text
+      });
+    }
+  }
 
   var variableWriteSeq = 0;
   var pendingVariableWrites = {};
@@ -3144,12 +3189,19 @@ const buildShim = ({
       return;
     }
     if (data.type !== MSG_VARS) return;
+    var incomingMessages = Array.isArray(data.messages) ? data.messages : null;
+    var changedMessages = mvuChangedMessages(MESSAGES.length, incomingMessages);
     if (data.variables && typeof data.variables === 'object' && chatWritesInFlight === 0) {
       var nextVariables = prepareMvu(data.variables);
       var beforeVariables = chatMvuData();
-      if (JSON.stringify(nextVariables) !== JSON.stringify(beforeVariables)) {
+      var variablesChanged = JSON.stringify(nextVariables) !== JSON.stringify(beforeVariables);
+      if (variablesChanged || changedMessages.length) {
         emit(MVU_EVENTS.VARIABLE_UPDATE_STARTED, clone(beforeVariables));
-        CHAT_VARIABLES = nextVariables;
+        if (changedMessages.length) {
+          emitMvuGenerationEvents(changedMessages, beforeVariables, nextVariables);
+        } else {
+          CHAT_VARIABLES = nextVariables;
+        }
         emitMvuUpdateEvents(beforeVariables, nextVariables);
       }
     }

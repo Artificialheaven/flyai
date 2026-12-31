@@ -595,6 +595,62 @@ type MvuLike = {
 }
 
 describe('作者运行时 MVU / 变量兼容层', () => {
+  it('生成结束推送新变量与消息时补齐 MVU 事件链', () => {
+    const sb = makeAuthorSandbox()
+    sb.fireLoad()
+    const order: string[] = []
+    const seen: Record<string, unknown[]> = {}
+    const eventOn = sb.sandbox.eventOn as (
+      event: string,
+      fn: (...args: unknown[]) => void
+    ) => unknown
+    for (const name of [
+      'mag_variable_update_started',
+      'mag_command_parsed',
+      'mag_before_message_update',
+      'mag_variable_updated',
+      'mag_variable_update_ended',
+    ]) {
+      eventOn(name, (...args) => {
+        order.push(name)
+        seen[name] = args
+      })
+    }
+    sb.emitMessage({
+      type: 'flyai-author-vars',
+      variables: {
+        stat_data: { hp: 9 },
+        display_data: { hp: '5->9 ' },
+        delta_data: { hp: '5->9 ' },
+        initialized_lorebooks: {},
+      },
+      messages: [
+        { id: 'm1', role: 'user', text: 'hi' },
+        { id: 'm2', role: 'assistant', text: 'yo' },
+        {
+          id: 'm3',
+          role: 'assistant',
+          text: "回复\n<UpdateVariable>_.set('stat_data.hp', 9);</UpdateVariable>",
+        },
+      ],
+    })
+    expect(order).toEqual([
+      'mag_variable_update_started',
+      'mag_command_parsed',
+      'mag_before_message_update',
+      'mag_variable_updated',
+      'mag_variable_update_ended',
+    ])
+    const commands = seen.mag_command_parsed[1] as Array<{ name?: string }>
+    expect(Array.isArray(commands)).toBe(true)
+    expect(commands[0]?.name).toBe('set')
+    const context = seen.mag_before_message_update[0] as Record<string, unknown>
+    expect(context.message_id).toBe(2)
+    expect(String(context.message_content)).toContain('<UpdateVariable>')
+    expect((context.variables as { stat_data?: unknown }).stat_data).toMatchObject({
+      hp: 9,
+    })
+  })
   it('Mvu 事件常量对齐上游历史拼写，并在加载时派发初始化事件', () => {
     const sb = makeAuthorSandbox()
     const init: unknown[] = []

@@ -32,13 +32,17 @@ def test_parse_message_updates_jsonpatch_and_report():
     assert report["applied"] == 1
     assert report["warnings"] == []
     assert report["stat_data"] == {"hp": 9, "mp": 2, "log": "ok"}
-    assert report["delta_data"]["hp"] == {
+    assert report["delta_struct"]["hp"] == {
         "old": 1, "new": 9, "reason": "",
     }
-    assert report["delta_data"]["log"] == {
+    assert report["delta_struct"]["log"] == {
         "old": None, "new": "ok", "reason": "",
     }
-    assert report["display_data"]["hp"] == "1->9"
+    # 上游形态：嵌套树，叶子为 "旧->新 (原因)"（无原因时尾随空格）
+    assert report["delta_data"]["hp"] == "1->9 "
+    assert report["delta_data"]["log"] == "null->ok "
+    assert report["display_data"]["hp"] == "1->9 "
+    assert report["display_data"]["mp"] == 2
     assert any(u["path"] == "hp" and u["old"] == 1 and u["new"] == 9
                for u in report["updates"])
 
@@ -58,9 +62,9 @@ def test_mvu_set_with_values_escapes_and_reason():
     assert state["名字"] == "张'三"
     assert state["属性"]["体力"] == 12
     assert state["属性"]["标签"] == ["a", "b"]
-    assert report["delta_data"]["名字"]["reason"] == "改名"
-    assert report["display_data"]["名字"] == "李四->张'三(改名)"
-    assert report["display_data"]["属性.体力"] == "10->12(恢复体力)"
+    assert report["delta_struct"]["名字"]["reason"] == "改名"
+    assert report["display_data"]["名字"] == "李四->张'三 (改名)"
+    assert report["display_data"]["属性"]["体力"] == "10->12 (恢复体力)"
     # 每条命令都带 path/旧值/新值/原因
     by_path = {u["path"]: u for u in report["updates"]}
     assert by_path["属性.体力"]["old"] == 10
@@ -79,7 +83,8 @@ def test_mvu_set_conditional_mismatch_is_skipped():
     assert report["warnings"] == []
     assert report["stat_data"] == {"体力": 10}
     assert report["delta_data"] == {}
-    assert report["display_data"] == {}
+    # display_data 是 stat_data 的完整克隆（未变更叶子保持原值）
+    assert report["display_data"] == {"体力": 10}
 
 
 def test_mvu_add_numeric_string_and_array():
@@ -97,7 +102,8 @@ def test_mvu_add_numeric_string_and_array():
     assert report["stat_data"] == {
         "体力": 15, "名字": "零号", "物品": ["符纸", "朱砂"], "hp": 2.0,
     }
-    assert report["delta_data"]["体力"]["reason"] == "回复"
+    assert report["delta_struct"]["体力"]["reason"] == "回复"
+    assert report["display_data"]["体力"] == "10->15 (回复)"
 
 
 def test_mvu_assign_two_and_three_args_and_remove():
@@ -124,8 +130,10 @@ def test_mvu_assign_two_and_three_args_and_remove():
         "物品": ["铜钱"],
         "新键": [1, None, False],
     }
-    assert "属性.临时" in report["delta_data"]
-    assert "标记" in report["delta_data"]
+    assert "属性.临时" in report["delta_struct"]
+    assert "标记" in report["delta_struct"]
+    assert report["delta_data"]["属性"]["临时"] == "1->null "
+    assert report["delta_data"]["标记"] == "旧->null "
 
 
 def test_mvu_remove_list_by_index_and_value():
@@ -320,7 +328,8 @@ def test_meta_protection_for_assign_and_remove():
         "<UpdateVariable>_.assign('stat_data.新键', 1);"
         "</UpdateVariable>", base, meta=meta,
     )
-    assert report["applied"] == 0 and report["warnings"]
+    # 单条命令校验失败只跳过该命令（上游语义），保留其它命令
+    assert report["applied"] == 1 and report["warnings"]
     assert "新键" not in report["stat_data"]
 
     # 角色对象可扩展：新增键允许
@@ -336,7 +345,7 @@ def test_meta_protection_for_assign_and_remove():
         "<UpdateVariable>_.remove('stat_data.角色', '生命');"
         "</UpdateVariable>", base, meta=meta,
     )
-    assert report["applied"] == 0 and report["warnings"]
+    assert report["applied"] == 1 and report["warnings"]
     assert report["stat_data"]["角色"]["生命"] == 10
 
     # 非 required 键可删除
@@ -355,7 +364,7 @@ def test_meta_protection_for_assign_and_remove():
         report = mvu.parse_message_updates(
             "<UpdateVariable>%s</UpdateVariable>" % cmd, base, meta=meta,
         )
-        assert report["applied"] == 0 and report["warnings"]
+        assert report["applied"] == 1 and report["warnings"]
         assert report["stat_data"]["固定列表"] == ["一", "二"]
 
     # 声明了 $__META_EXTENSIBLE__$ 的数组可增删
@@ -395,7 +404,7 @@ def test_build_initial_state_has_envelope_fields():
     state, _ = mvu.build_initial_state(_card(VWD_INIT))
     assert state["display_data"] == {}
     assert state["delta_data"] == {}
-    assert state["initialized_lorebooks"] == {}
+    assert state["initialized_lorebooks"] == {"测试角色": []}
     assert "meta" in state
 
 
@@ -434,26 +443,27 @@ def test_session_roundtrip_persists_mvu_envelope():
     t.messages.append(msg)
     s.threads = [t]
     report = mvu.record_message_update(s.mvu, msg)
+    assert report["delta_struct"]["可扩展对象.已有"]["old"] == 1
     mvu.finalize_round_delta(s.mvu, [report])
 
     assert msg.stat_data["可扩展对象"]["已有"] == 3
-    assert msg.delta_data["可扩展对象.已有"]["reason"] == "升级"
-    assert msg.display_data["可扩展对象.已有"] == "1->3(升级)"
-    assert msg.initialized_lorebooks == {}
-    assert s.mvu["display_data"]["可扩展对象.已有"] == "1->3(升级)"
-    assert s.mvu["delta_data"]["可扩展对象.已有"]["old"] == 1
-    assert s.mvu["initialized_lorebooks"] == {}
+    assert msg.delta_data["可扩展对象"]["已有"] == "1->3 (升级)"
+    assert msg.display_data["可扩展对象"]["已有"] == "1->3 (升级)"
+    assert msg.initialized_lorebooks == {"测试角色": []}
+    assert s.mvu["display_data"]["可扩展对象"]["已有"] == "1->3 (升级)"
+    assert s.mvu["delta_data"]["可扩展对象"]["已有"] == "1->3 (升级)"
+    assert s.mvu["initialized_lorebooks"] == {"测试角色": []}
 
     raw = session_to_dict(s)
     restored = session_from_dict(raw)
     assert restored.mvu["stat_data"]["可扩展对象"]["已有"] == 3
     assert restored.mvu["display_data"] == s.mvu["display_data"]
     assert restored.mvu["delta_data"] == s.mvu["delta_data"]
-    assert restored.mvu["initialized_lorebooks"] == {}
+    assert restored.mvu["initialized_lorebooks"] == {"测试角色": []}
     restored_msg = restored.threads[0].messages[0]
     assert restored_msg.display_data == msg.display_data
     assert restored_msg.delta_data == msg.delta_data
-    assert restored_msg.initialized_lorebooks == {}
+    assert restored_msg.initialized_lorebooks == {"测试角色": []}
 
 
 def test_session_dict_api_exposes_mvu_envelope():
@@ -548,3 +558,21 @@ def test_sync_session_state_normalizes_old_mvu_state(tmp_path):
         assert isinstance(s.mvu[key], dict)
     assert isinstance(s.mvu["meta"], dict)
     assert mvu.sync_session_state(s, _Lore()) is False
+
+
+def test_mvu_command_aliases_and_assign_shape_errors():
+    old = {"items": ["a"], "stats": {"hp": 1}, "scalar": 3}
+    text = (
+        "<UpdateVariable>\n"
+        "_.insert('stat_data.items', 'b');\n"
+        "_.unset('stat_data.stats.hp');\n"
+        "_.delete('stat_data.scalar');\n"
+        "_.assign('stat_data.stats', 42);\n"
+        "</UpdateVariable>"
+    )
+    report = mvu.parse_message_updates(text, old)
+    assert report["stat_data"] == {"items": ["a", "b"], "stats": {}}
+    assert report["warnings"] == ["命令已跳过：assign 合并值必须是对象"]
+    assert [record["type"] for record in report["commands"]] == [
+        "insert", "delete", "delete", "insert",
+    ]

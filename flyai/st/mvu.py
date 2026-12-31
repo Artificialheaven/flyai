@@ -60,6 +60,11 @@ class PatchError(ValueError):
     """JSON Patch / MVU 命令应用失败（整块更新将被丢弃）。"""
 
 
+class _SkipOp(Exception):
+    """单条命令无效时跳过该命令（不丢弃整个更新块）。"""
+
+
+
 # ---- $meta / 结构保护元数据 ----
 
 _META_KEY = "$meta"
@@ -86,6 +91,70 @@ def _display_path(parts: Sequence[Any]) -> str:
                 out += "."
             out += str(part)
     return out
+
+
+_DISPLAY_PATH_RE = re.compile(r"([^\[\].]+)|\[(\d+)\]")
+
+
+def _parse_display_path(path: str) -> List[Any]:
+    """把 ``_display_path`` 的文本格式还原成路径段（a.b[0] → ['a','b',0]）。"""
+    parts: List[Any] = []
+    for match in _DISPLAY_PATH_RE.finditer(path or ""):
+        if match.group(1) is not None:
+            parts.append(match.group(1))
+        else:
+            parts.append(int(match.group(2)))
+    return parts
+
+
+def _is_vwd_value(value: Any) -> bool:
+    """上游 ValueWithDescription：``[值, 说明]``，元素 0 不是数组。"""
+    return (
+        isinstance(value, list)
+        and len(value) == 2
+        and isinstance(value[1], str)
+        and not isinstance(value[0], list)
+    )
+
+
+def _display_text(old: Any, new: Any, reason: str = "") -> str:
+    """上游 display_data 叶子文本：``旧->新 (原因)``，无原因保留尾随空格。"""
+    text = "%s->%s %s" % (_fmt_display(old), _fmt_display(new),
+                          ("(%s)" % reason) if reason else "")
+    return text
+
+
+def _set_nested_path(tree: Dict[str, Any], parts: Sequence[Any],
+                     value: Any) -> None:
+    """按路径把值写入嵌套树（必要时补建中间容器）。"""
+    if not parts:
+        return
+    cur: Any = tree
+    for i, part in enumerate(parts[:-1]):
+        nxt = parts[i + 1]
+        want_list = isinstance(nxt, int)
+        if isinstance(part, int):
+            if not isinstance(cur, list):
+                return
+            while len(cur) <= part:
+                cur.append(None)
+            if not isinstance(cur[part], (dict, list)):
+                cur[part] = [] if want_list else {}
+            cur = cur[part]
+        else:
+            if not isinstance(cur, dict):
+                return
+            if not isinstance(cur.get(part), (dict, list)):
+                cur[part] = [] if want_list else {}
+            cur = cur[part]
+    last = parts[-1]
+    if isinstance(last, int):
+        if isinstance(cur, list):
+            while len(cur) <= last:
+                cur.append(None)
+            cur[last] = value
+    elif isinstance(cur, dict):
+        cur[last] = value
 
 
 def _record_meta(meta_paths: Dict[str, Any], parts: Sequence[Any],
@@ -511,6 +580,28 @@ def selected_greeting(character: Any, index: Any) -> str:
     return getattr(character, "first_mes", "") or ""
 
 
+def _initialized_lorebooks(character: Any, first_mes: str = "") -> Dict[str, Any]:
+    """记录已初始化变量的“世界书”。
+
+    FlyAI 的 InitVar 来自角色卡 ``table`` 与开场白内联块，没有 SillyTavern
+    那样的多本世界书；这里按上游约定记录一个书名为键的空数组，
+    书名为角色绑定的世界书名（``extensions.world``），否则回落角色名。
+    """
+    ext = getattr(character, "extensions", None) or {}
+    name = ""
+    if isinstance(ext, dict):
+        for key in ("world", "lorebook", "book"):
+            val = ext.get(key)
+            if isinstance(val, str) and val.strip():
+                name = val.strip()
+                break
+    if not name:
+        name = str(getattr(character, "name", "") or "").strip() or "unknown"
+    if not card_uses_mvu(character):
+        return {}
+    return {name: []}
+
+
 def build_initial_state(character: Any, *, user_name: str = "",
                         group_names: Optional[Sequence[str]] = None,
                         first_mes: Optional[str] = None,
@@ -545,7 +636,7 @@ def build_initial_state(character: Any, *, user_name: str = "",
         "meta": meta,
         "display_data": {},
         "delta_data": {},
-        "initialized_lorebooks": {},
+        "initialized_lorebooks": _initialized_lorebooks(character, first_mes),
     }, warnings
 
 
@@ -737,7 +828,7 @@ def apply_patch(document: Any, operations: Any) -> Dict[str, Any]:
 # ---- MVU 更新命令（_.set / _.add / _.assign / _.remove）与 VWD ----
 
 _MISSING = object()
-_CMD_RE = re.compile(r"_\s*\.\s*(set|add|assign|remove)\s*\(")
+_CMD_RE = re.compile(r"_\s*\.\s*(set|add|assign|insert|remove|unset|delete)\s*\(")
 _JS_NUM_RE = re.compile(r"[+-]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?")
 
 
@@ -1103,6 +1194,10 @@ def _scan_mvu_commands(text: str) -> List[Dict[str, Any]]:
                 if not args or not isinstance(args[0], str):
                     raise PatchError("命令第一个参数必须是路径字符串")
                 cmd = match.group(1)
+                if cmd == "insert":
+                    cmd = "assign"
+                elif cmd in ("unset", "delete"):
+                    cmd = "remove"
                 raw_path = args[0]
                 parts, _explicit = _parse_mvu_path(raw_path)
                 if not parts:
@@ -1252,6 +1347,74 @@ def _add_value(cur: Any, delta: Any) -> Any:
     raise PatchError("add 目标不是可增量类型：%r" % (cur,))
 
 
+def _template_for(meta: Any, parts: Sequence[Any]) -> Any:
+    entry = _meta_paths_of(meta).get(_meta_key(parts))
+    if isinstance(entry, dict) and "template" in entry:
+        return copy.deepcopy(entry.get("template"))
+    return None
+
+
+def _template_flags(meta: Any) -> Tuple[bool, bool]:
+    paths = _meta_paths_of(meta)
+    root = paths.get("") if isinstance(paths.get(""), dict) else {}
+    strict = bool(root.get("strictTemplate") or (
+        isinstance(meta, dict) and meta.get("strictTemplate")))
+    concat = True
+    if "concatTemplateArray" in root:
+        concat = bool(root.get("concatTemplateArray"))
+    elif isinstance(meta, dict) and "concatTemplateArray" in meta:
+        concat = bool(meta.get("concatTemplateArray"))
+    return strict, concat
+
+
+def _apply_template(value: Any, template: Any, strict: bool,
+                    concat: bool) -> Any:
+    """上游 applyTemplate：值优先于模板合并；类型不匹配时原样返回。"""
+    if template is None:
+        return value
+    value_is_object = isinstance(value, dict)
+    value_is_array = isinstance(value, list)
+    template_is_array = isinstance(template, list)
+    if value_is_object and not template_is_array:
+        if not isinstance(template, dict):
+            return value
+        out = copy.deepcopy(template)
+        deep_merge(out, copy.deepcopy(value))
+        return out
+    if value_is_array and template_is_array:
+        if concat:
+            return copy.deepcopy(value) + copy.deepcopy(template)
+        merged = copy.deepcopy(template)
+        for i, item in enumerate(value):
+            if i < len(merged) and isinstance(merged[i], dict) and isinstance(item, dict):
+                deep_merge(merged[i], copy.deepcopy(item))
+            elif i < len(merged):
+                merged[i] = copy.deepcopy(item)
+            else:
+                merged.append(copy.deepcopy(item))
+        return merged
+    if ((value_is_object or value_is_array)
+            and template_is_array != value_is_array):
+        return value
+    if (not value_is_object and not value_is_array
+            and isinstance(template, (dict, list))):
+        return value
+    if (not value_is_object and not value_is_array and template_is_array):
+        if strict:
+            return value
+        if concat:
+            return [copy.deepcopy(value)] + copy.deepcopy(template)
+        merged = copy.deepcopy(template)
+        if merged and isinstance(merged[0], dict) and isinstance(value, dict):
+            deep_merge(merged[0], copy.deepcopy(value))
+        elif merged:
+            merged[0] = copy.deepcopy(value)
+        else:
+            merged = [copy.deepcopy(value)]
+        return merged
+    return value
+
+
 def _apply_mvu_op(root: Dict[str, Any], op: Dict[str, Any],
                   meta: Any, strict_set: bool) -> Dict[str, Any]:
     name = op.get("op")
@@ -1306,131 +1469,139 @@ def _apply_mvu_op(root: Dict[str, Any], op: Dict[str, Any],
             raise PatchError("add 的父节点不是容器")
 
     elif name == "mvu_assign":
-        value = op.get("value")
-        if "key" in op:
-            key_arg = op["key"]
-            target = _safe_get(root, parts)
-            if target is _MISSING:
-                parent = _resolve_parent(root, parts, create=True)
-                last = parts[-1]
-                if isinstance(parent, dict):
-                    _check_dict_add(meta, parts[:-1], last)
-                    parent[str(last)] = {}
-                    target = parent[str(last)]
-                elif isinstance(parent, list):
-                    idx = _seg_index(last, parent, allow_end=False)
-                    parent[idx] = {}
-                    target = parent[idx]
-                else:
-                    raise PatchError("assign 的父节点不是容器")
-            if isinstance(target, dict):
-                key = str(key_arg)
-                if key not in target:
-                    _check_dict_add(meta, parts, key)
-                target[key] = copy.deepcopy(value)
-            elif isinstance(target, list):
-                if key_arg == "-":
-                    _check_list_modify(meta, parts)
-                    target.append(copy.deepcopy(value))
-                else:
-                    idx = _seg_index(key_arg, target, allow_end=True)
-                    if idx == len(target):
-                        _check_list_modify(meta, parts)
-                        target.append(copy.deepcopy(value))
+        try:
+            value = op.get("value")
+            _strict_tpl, _concat_tpl = _template_flags(meta)
+            _tpl = _template_for(meta, parts)
+            if "key" in op:
+                key_arg = op["key"]
+                target = _safe_get(root, parts)
+                if target is _MISSING:
+                    parent = _resolve_parent(root, parts, create=True)
+                    last = parts[-1]
+                    if isinstance(parent, dict):
+                        _check_dict_add(meta, parts[:-1], last)
+                        parent[str(last)] = {}
+                        target = parent[str(last)]
+                    elif isinstance(parent, list):
+                        idx = _seg_index(last, parent, allow_end=False)
+                        parent[idx] = {}
+                        target = parent[idx]
                     else:
-                        target[idx] = copy.deepcopy(value)
-            else:
-                raise PatchError("assign 目标不是容器")
-        else:
-            cur = _safe_get(root, parts)
-            if cur is _MISSING:
-                parent = _resolve_parent(root, parts, create=True)
-                last = parts[-1]
-                if isinstance(parent, dict):
-                    _check_dict_add(meta, parts[:-1], last)
-                    parent[str(last)] = copy.deepcopy(value)
-                elif isinstance(parent, list):
-                    idx = _seg_index(last, parent, allow_end=False)
-                    parent[idx] = copy.deepcopy(value)
-                else:
-                    raise PatchError("assign 的父节点不是容器")
-            elif isinstance(cur, dict) and isinstance(value, dict):
-                for key, val in value.items():
-                    if key not in cur:
+                        raise PatchError("assign 的父节点不是容器")
+                if isinstance(target, dict):
+                    key = str(key_arg)
+                    if key not in target:
                         _check_dict_add(meta, parts, key)
-                    cur[key] = copy.deepcopy(val)
-            elif isinstance(cur, list) and isinstance(value, list):
-                for idx, val in enumerate(value):
-                    if idx < len(cur):
-                        cur[idx] = copy.deepcopy(val)
-                    else:
+                    target[key] = _apply_template(
+                        copy.deepcopy(value), _tpl, _strict_tpl, _concat_tpl)
+                elif isinstance(target, list):
+                    if key_arg == "-":
                         _check_list_modify(meta, parts)
-                        cur.append(copy.deepcopy(val))
+                        target.append(_apply_template(
+                            copy.deepcopy(value), _tpl, _strict_tpl, _concat_tpl))
+                    else:
+                        idx = _seg_index(key_arg, target, allow_end=True)
+                        if idx == len(target):
+                            _check_list_modify(meta, parts)
+                            target.append(_apply_template(
+                                copy.deepcopy(value), _tpl, _strict_tpl, _concat_tpl))
+                        else:
+                            target[idx] = _apply_template(
+                                copy.deepcopy(value), _tpl, _strict_tpl, _concat_tpl)
+                else:
+                    raise PatchError("assign 目标不是容器")
             else:
+                cur = _safe_get(root, parts)
+                if cur is _MISSING:
+                    parent = _resolve_parent(root, parts, create=True)
+                    last = parts[-1]
+                    if isinstance(parent, dict):
+                        _check_dict_add(meta, parts[:-1], last)
+                        parent[str(last)] = copy.deepcopy(value)
+                    elif isinstance(parent, list):
+                        idx = _seg_index(last, parent, allow_end=False)
+                        parent[idx] = copy.deepcopy(value)
+                    else:
+                        raise PatchError("assign 的父节点不是容器")
+                elif isinstance(cur, dict):
+                    if not isinstance(value, dict):
+                        raise PatchError("assign 合并值必须是对象")
+                    for key, val in value.items():
+                        if key not in cur:
+                            _check_dict_add(meta, parts, key)
+                        cur[key] = copy.deepcopy(val)
+                elif isinstance(cur, list):
+                    _check_list_modify(meta, parts)
+                    cur.append(_apply_template(
+                        copy.deepcopy(value), _tpl, _strict_tpl, _concat_tpl))
+                else:
+                    raise PatchError("assign 目标不是容器")
+
+        except PatchError as exc:
+            raise _SkipOp(str(exc))
+    elif name == "mvu_remove":
+        try:
+            if "target" not in op:
                 parent = _resolve_parent(root, parts, create=False)
                 last = parts[-1]
                 if isinstance(parent, dict):
-                    parent[str(last)] = copy.deepcopy(value)
+                    key = str(last)
+                    if key not in parent:
+                        raise PatchError("remove 的键不存在：%r" % key)
+                    _check_dict_remove(meta, parts[:-1], key)
+                    del parent[key]
                 elif isinstance(parent, list):
+                    _check_list_modify(meta, parts)
                     idx = _seg_index(last, parent, allow_end=False)
-                    parent[idx] = copy.deepcopy(value)
+                    del parent[idx]
                 else:
-                    raise PatchError("assign 的父节点不是容器")
-
-    elif name == "mvu_remove":
-        if "target" not in op:
-            parent = _resolve_parent(root, parts, create=False)
-            last = parts[-1]
-            if isinstance(parent, dict):
-                key = str(last)
-                if key not in parent:
-                    raise PatchError("remove 的键不存在：%r" % key)
-                _check_dict_remove(meta, parts[:-1], key)
-                del parent[key]
-            elif isinstance(parent, list):
-                _check_list_modify(meta, parts)
-                idx = _seg_index(last, parent, allow_end=False)
-                del parent[idx]
+                    raise PatchError("remove 的父节点不是容器")
             else:
-                raise PatchError("remove 的父节点不是容器")
-        else:
-            target = _path_get(root, parts)
-            arg = op.get("target")
-            if isinstance(target, dict):
-                key = str(arg)
-                if key not in target:
-                    raise PatchError("remove 的键不存在：%r" % key)
-                _check_dict_remove(meta, parts, key)
-                del target[key]
-            elif isinstance(target, list):
-                if isinstance(arg, int) and not isinstance(arg, bool):
-                    _check_list_modify(meta, parts)
-                    idx = _seg_index(arg, target, allow_end=False)
-                    del target[idx]
+                target = _path_get(root, parts)
+                arg = op.get("target")
+                if isinstance(target, dict):
+                    key = str(arg)
+                    if key not in target:
+                        raise PatchError("remove 的键不存在：%r" % key)
+                    _check_dict_remove(meta, parts, key)
+                    del target[key]
+                elif isinstance(target, list):
+                    if isinstance(arg, int) and not isinstance(arg, bool):
+                        _check_list_modify(meta, parts)
+                        idx = _seg_index(arg, target, allow_end=False)
+                        del target[idx]
+                    else:
+                        _check_list_modify(meta, parts)
+                        matches = [i for i, item in enumerate(target) if item == arg]
+                        if not matches:
+                            raise PatchError("remove 未找到元素：%r" % (arg,))
+                        for i in reversed(matches):
+                            del target[i]
                 else:
-                    _check_list_modify(meta, parts)
-                    matches = [i for i, item in enumerate(target) if item == arg]
-                    if not matches:
-                        raise PatchError("remove 未找到元素：%r" % (arg,))
-                    for i in reversed(matches):
-                        del target[i]
-            else:
-                raise PatchError("remove 的路径不是容器")
+                    raise PatchError("remove 的路径不是容器")
+        except PatchError as exc:
+            raise _SkipOp(str(exc))
     else:
         raise PatchError("不支持的 MVU 命令：%r" % (name,))
     return root
 
 
 def _apply_ops_block(root: Dict[str, Any], ops: Sequence[Any],
-                     meta: Any = None, strict_set: bool = False) -> Dict[str, Any]:
+                     meta: Any = None, strict_set: bool = False,
+                     warnings: Optional[List[str]] = None) -> Dict[str, Any]:
     for op in ops:
         if not isinstance(op, dict):
             raise PatchError("op 必须是对象")
         name = op.get("op")
-        if isinstance(name, str) and name.startswith("mvu_"):
-            root = _apply_mvu_op(root, op, meta, strict_set)
-        else:
-            root = _apply_one(root, op)
+        try:
+            if isinstance(name, str) and name.startswith("mvu_"):
+                root = _apply_mvu_op(root, op, meta, strict_set)
+            else:
+                root = _apply_one(root, op)
+        except _SkipOp as exc:
+            if warnings is not None:
+                warnings.append("命令已跳过：%s" % exc)
     if not isinstance(root, dict):
         raise PatchError("更新后根节点不是对象")
     return root
@@ -1491,24 +1662,48 @@ def _reason_for(reasons: Optional[Dict[str, str]],
     return ""
 
 
-def display_from_delta(delta: Dict[str, Any]) -> Dict[str, str]:
-    """把结构化 delta_data 转成 display_data 字符串映射。
+def _display_tree(delta: Dict[str, Any],
+                  stat_data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """生成上游形态的嵌套 display_data。
 
-    约定：``display_data[path] = "旧值->新值"``，带原因时为
-    ``"旧值->新值(原因)"``。
+    ``display_data`` 是 ``stat_data`` 的完整嵌套克隆，本轮变更的叶子替换成
+    ``旧->新 (原因)`` 字符串。deleted 路径在克隆后补写，保持可读。
     """
-    out: Dict[str, str] = {}
+    tree: Dict[str, Any] = (
+        copy.deepcopy(stat_data) if isinstance(stat_data, dict) else {}
+    )
     for path, item in (delta or {}).items():
         if not isinstance(item, dict):
             continue
-        old = _fmt_display(item.get("old"))
-        new = _fmt_display(item.get("new"))
+        parts = _parse_display_path(path)
+        if not parts:
+            continue
         reason = str(item.get("reason") or "").strip()
-        text = "%s->%s" % (old, new)
-        if reason:
-            text += "(%s)" % reason
-        out[path] = text
-    return out
+        _set_nested_path(tree, parts,
+                         _display_text(item.get("old"), item.get("new"), reason))
+    return tree
+
+
+def _delta_tree(delta: Dict[str, Any]) -> Dict[str, Any]:
+    """把结构化 delta 转成上游形态的嵌套字符串树（仅变更路径）。"""
+    tree: Dict[str, Any] = {}
+    for path, item in (delta or {}).items():
+        if not isinstance(item, dict):
+            continue
+        parts = _parse_display_path(path)
+        if not parts:
+            continue
+        reason = str(item.get("reason") or "").strip()
+        _set_nested_path(tree, parts,
+                         _display_text(item.get("old"), item.get("new"), reason))
+    return tree
+
+
+def display_from_delta(delta: Dict[str, Any],
+                       stat_data: Optional[Dict[str, Any]] = None,
+                       ) -> Dict[str, Any]:
+    """结构化 delta → 嵌套 display_data（兼容旧调用名）。"""
+    return _display_tree(delta, stat_data)
 
 
 def merge_delta_data(base: Optional[Dict[str, Any]],
@@ -1534,10 +1729,10 @@ def merge_delta_data(base: Optional[Dict[str, Any]],
     return merged
 
 
-def build_delta_data(before: Dict[str, Any], after: Dict[str, Any],
-                     reasons: Optional[Dict[str, str]] = None,
-                     ) -> Tuple[Dict[str, Any], Dict[str, str]]:
-    """比对前后状态生成 (delta_data, display_data)。"""
+def build_delta_struct(before: Dict[str, Any], after: Dict[str, Any],
+                       reasons: Optional[Dict[str, str]] = None,
+                       ) -> Dict[str, Any]:
+    """比对前后状态生成内部结构化扁平 delta（合并/调试/updates 用）。"""
     changes: List[Tuple[List[Any], Any, Any]] = []
     _diff_flat(before if isinstance(before, dict) else {},
                after if isinstance(after, dict) else {}, [], changes)
@@ -1549,8 +1744,47 @@ def build_delta_data(before: Dict[str, Any], after: Dict[str, Any],
         old_val = None if old is _MISSING else copy.deepcopy(old)
         new_val = None if new is _MISSING else copy.deepcopy(new)
         reason = _reason_for(reasons, path)
+        # VWD（[值, 说明]）只显示值的变化，说明不变
+        if (_is_vwd_value(old_val) and _is_vwd_value(new_val)
+                and old_val[1] == new_val[1]):
+            old_val, new_val = old_val[0], new_val[0]
         delta[path] = {"old": old_val, "new": new_val, "reason": reason}
-    return delta, display_from_delta(delta)
+    return delta
+
+
+def build_delta_data(before: Dict[str, Any], after: Dict[str, Any],
+                     reasons: Optional[Dict[str, str]] = None,
+                     ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """比对前后状态生成上游形态的 (delta_data 嵌套树, display_data 嵌套树)。"""
+    delta = build_delta_struct(before, after, reasons)
+    return _delta_tree(delta), _display_tree(delta, after)
+
+
+def _command_record(op: Dict[str, Any]) -> Dict[str, Any]:
+    """把内部 op 转成上游 COMMAND_PARSED 事件的命令记录。"""
+    name = str(op.get("op") or "")
+    typ = {"mvu_set": "set", "mvu_add": "add", "mvu_assign": "insert",
+           "mvu_remove": "delete"}.get(name, name)
+    path = str(op.get("path") or "")
+    args: List[Any] = [path]
+    if typ in ("insert", "assign"):
+        if "key" in op:
+            args.append(op.get("key"))
+        args.append(op.get("value"))
+    elif typ in ("delete", "remove"):
+        if "target" in op:
+            args.append(op.get("target"))
+    elif typ in ("set", "add"):
+        args.append(op.get("value"))
+    else:
+        if "value" in op:
+            args.append(op.get("value"))
+    return {
+        "type": typ,
+        "full_match": json.dumps(op, ensure_ascii=False, separators=(",", ":"), default=str),
+        "args": args,
+        "reason": str(op.get("reason") or "").strip(),
+    }
 
 
 def parse_message_updates(
@@ -1575,6 +1809,7 @@ def parse_message_updates(
     applied = 0
     total_delta: Dict[str, Any] = {}
     updates: List[Dict[str, Any]] = []
+    commands: List[Dict[str, Any]] = []
 
     for idx, ops in enumerate(blocks):
         if ops is None:
@@ -1595,16 +1830,17 @@ def parse_message_updates(
         working = copy.deepcopy(current)
         try:
             current = _apply_ops_block(working, ops, meta=meta,
-                                       strict_set=strict)
+                                       strict_set=strict, warnings=warnings)
         except PatchError as exc:
             warnings.append("更新块 #%d 应用失败，已整块丢弃：%s" % (idx + 1, exc))
             continue
         applied += 1
-        delta, _display = build_delta_data(before, current, reasons)
+        delta = build_delta_struct(before, current, reasons)
         total_delta = merge_delta_data(total_delta, delta)
         for op in ops:
             if not isinstance(op, dict):
                 continue
+            commands.append(_command_record(op))
             try:
                 parts, _ = _parse_mvu_path(op.get("path"))
                 path = _display_path(parts)
@@ -1624,8 +1860,10 @@ def parse_message_updates(
         "stat_data": current,
         "applied": applied,
         "warnings": warnings,
-        "delta_data": total_delta,
-        "display_data": display_from_delta(total_delta),
+        "delta_data": _delta_tree(total_delta),
+        "display_data": _display_tree(total_delta, current),
+        "delta_struct": total_delta,
+        "commands": commands,
         "updates": updates,
     }
 
@@ -1817,12 +2055,19 @@ def finalize_round_delta(state: Dict[str, Any],
     """把同一轮多条消息的 delta 合并到会话状态，并同步 display_data。"""
     delta: Dict[str, Any] = {}
     for report in reports or []:
-        delta = merge_delta_data(delta, (report or {}).get("delta_data"))
-    state["delta_data"] = delta
-    state["display_data"] = display_from_delta(delta)
+        report = report or {}
+        struct = report.get("delta_struct")
+        if isinstance(struct, dict):
+            delta = merge_delta_data(delta, struct)
+        else:
+            # 兼容只带嵌套 delta_data 的旧报告：嵌套树里无法再合并同路径
+            # 的 old/new，只保留最后一次展示文本。
+            pass
+    state["delta_data"] = _delta_tree(delta)
+    state["display_data"] = _display_tree(delta, state.get("stat_data"))
     if not isinstance(state.get("initialized_lorebooks"), dict):
         state["initialized_lorebooks"] = {}
-    return delta
+    return state["delta_data"]
 
 
 def strip_update_blocks(text: Optional[str]) -> Optional[str]:
@@ -1976,13 +2221,14 @@ def _replay_updates_from_initial(session: Any, state: Dict[str, Any],
         report = parse_message_updates(content, base, meta=meta)
         if report["applied"]:
             base = report["stat_data"]
-            total_delta = merge_delta_data(total_delta, report["delta_data"])
+            total_delta = merge_delta_data(
+                total_delta, report.get("delta_struct") or {})
             msg.stat_data = copy.deepcopy(base)
             msg.display_data = copy.deepcopy(report["display_data"])
             msg.delta_data = copy.deepcopy(report["delta_data"])
     state["stat_data"] = base
-    state["display_data"] = display_from_delta(total_delta)
-    state["delta_data"] = total_delta
+    state["delta_data"] = _delta_tree(total_delta)
+    state["display_data"] = _display_tree(total_delta, base)
     if not isinstance(state.get("initialized_lorebooks"), dict):
         state["initialized_lorebooks"] = {}
 
