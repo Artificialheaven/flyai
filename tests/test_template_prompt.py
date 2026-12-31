@@ -526,3 +526,155 @@ def test_finalize_preserves_existing_template_var_keys(tmp_path):
     assert session.template_vars["initial"] == {"seed": 1}
     assert session.template_vars["message"] == {"m1": {"a": 1}}
     assert session.template_vars["local"] == {"x": 1}
+
+
+def test_generate_entries_injected_by_mode(tmp_path):
+    from flyai.lore.models import Character, LoreEntry
+
+    character = Character(
+        name="测试卡",
+        table=[
+            LoreEntry(title="[GENERATE:BEFORE] 前置", content="PRE"),
+            LoreEntry(title="[GENERATE:AFTER] 末尾", content="POST"),
+            LoreEntry(title="[GENERATE:1:AFTER] 索引", content="IDX"),
+            LoreEntry(title="[GENERATE:REGEX:/foo/i] 正则", content="RX"),
+            LoreEntry(title="普通条目", content="NOPE"),
+        ],
+    )
+    session = _session()
+    bridge = _bridge(tmp_path, session, char=character, world={})
+    messages = [_src("S"), _src("hello foo", role="assistant")]
+    out = _run(bridge.apply(messages))
+    assert [m.content for m in out] == ["PRE", "S", "RX", "hello foo", "IDX", "POST"]
+    # 注入内容视为模板来源，但不得再次触发生成/注入（防递归）
+    assert len(out) == 6
+
+
+def test_generate_condition_skips_when_client_returns_zero(tmp_path):
+    from flyai.lore.models import Character, LoreEntry
+
+    character = Character(
+        name="条件卡",
+        table=[
+            LoreEntry(
+                title="[GENERATE:BEFORE] 条件",
+                content="@@if (getvar('ok', {scope: 'local', defaults: 0}) === 1)\nCOND",
+            ),
+        ],
+    )
+    session = _session()
+    run = ChatRun("r1", "u1", "s1")
+    bridge = _bridge(tmp_path, session, run, char=character, world={})
+    messages = [_src("S")]
+
+    async def scenario():
+        task = asyncio.ensure_future(bridge.apply(messages))
+        payload = await _wait_event(run, "template_prepare")
+        ids = {cell["id"]: cell["text"] for cell in payload["cells"]}
+        cond_id = next(
+            cid for cid, src in ids.items() if "getvar('ok'" in src
+        )
+        _commit(run, payload, {cond_id: "0"})
+        return await task
+
+    out = _run(scenario())
+    assert [m.content for m in out] == ["S"]
+
+
+def test_generate_condition_includes_when_client_returns_one(tmp_path):
+    from flyai.lore.models import Character, LoreEntry
+
+    character = Character(
+        name="条件卡",
+        table=[
+            LoreEntry(
+                title="[GENERATE:BEFORE] 条件",
+                content="@@if (getvar('ok', {scope: 'local', defaults: 0}) === 1)\nCOND",
+            ),
+        ],
+    )
+    session = _session()
+    run = ChatRun("r2", "u1", "s1")
+    bridge = _bridge(tmp_path, session, run, char=character, world={})
+
+    async def scenario():
+        task = asyncio.ensure_future(bridge.apply([_src("S")]))
+        payload = await _wait_event(run, "template_prepare")
+        cond_id = next(
+            cell["id"] for cell in payload["cells"]
+            if "getvar('ok'" in cell["text"]
+        )
+        _commit(run, payload, {cond_id: "1"})
+        return await task
+
+    out = _run(scenario())
+    assert [m.content for m in out] == ["COND", "S"]
+
+
+def test_inject_pos_role_and_target_index(tmp_path):
+    from flyai.lore.models import Character, LoreEntry
+
+    character = Character(
+        name="注入卡",
+        table=[
+            LoreEntry(
+                title="注入条",
+                content="@INJECT pos=1, role=user\nINJECTED",
+            ),
+            LoreEntry(
+                title="目标注入条",
+                content="@INJECT target=assistant, index=-1, at=after, role=user\nTGT",
+            ),
+        ],
+    )
+    session = _session()
+    bridge = _bridge(tmp_path, session, char=character, world={})
+    messages = [_src("S"), _src("A", role="assistant")]
+    out = _run(bridge.apply(messages))
+    assert [m.content for m in out] == ["INJECTED", "S", "A", "TGT"]
+    assert out[0].role == "user"
+    assert out[0].template_source is True
+    assert out[3].role == "user"
+
+
+def test_context_includes_char_data_worldbook_and_preset(tmp_path):
+    from flyai.lore.models import Character, LoreEntry
+
+    character = Character(
+        name="上下文卡",
+        intro="这是开场描述",
+        background="这是背景场景",
+        table=[LoreEntry(title="世界条目", content="设定内容", keys=["关键字"])],
+    )
+    from flyai.preset.models import Preset, PresetBlock
+
+    preset = Preset(
+        name="默认预设",
+        params={"temperature": 0.7},
+        blocks=[PresetBlock(
+            name="主提示", content="你是助手", enabled=True, role="system",
+            position="main", depth=0, insert_order=100, identifier="main",
+        )],
+    )
+    session = _session()
+    run = ChatRun("r3", "u1", "s1")
+    world = SimpleNamespace(name="测试世界", table=character.table)
+    bridge = _bridge(
+        tmp_path, session, run, char=character, world=world, preset=preset,
+    )
+    text = "<%= 1 %>"
+
+    async def scenario():
+        task = asyncio.ensure_future(bridge.apply([_src(text)]))
+        payload = await _wait_event(run, "template_prepare")
+        ctx = payload["context"]
+        assert ctx["charData"]["description"] == "这是开场描述"
+        assert ctx["charData"]["scenario"] == "这是背景场景"
+        assert ctx["worldbook"]["entries"][0]["content"] == "设定内容"
+        assert ctx["worldbook"]["entries"][0]["keys"] == ["关键字"]
+        assert ctx["preset"]["name"] == "默认预设"
+        assert ctx["preset"]["blocks"][0]["content"] == "你是助手"
+        _commit(run, payload, {cell_id(text): "1"})
+        return await task
+
+    _run(scenario())

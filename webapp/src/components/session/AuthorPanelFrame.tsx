@@ -36,6 +36,7 @@ import {
   AUTHOR_MSG_SAVE_MESSAGES_RESULT,
   AUTHOR_MSG_SAVE_METADATA,
   AUTHOR_MSG_SAVE_METADATA_RESULT,
+  AUTHOR_MSG_SCOPE_VARS,
   AUTHOR_MSG_VARS,
   AUTHOR_MSG_WRITE,
   AUTHOR_MSG_WRITE_CHARACTER,
@@ -78,6 +79,7 @@ export const AuthorPanelFrame = memo(function AuthorPanelFrame({
   actionMessageId,
   writeContext,
   globalVariables,
+  scopedVariables,
   streaming = false,
 }: {
   html: string
@@ -104,6 +106,8 @@ export const AuthorPanelFrame = memo(function AuthorPanelFrame({
   writeContext?: CardWriteContext
   /** 用户级全局变量（跨会话） */
   globalVariables?: Record<string, unknown> | null
+  /** 卡内分层变量：{character, preset, extension, script} */
+  scopedVariables?: Record<string, Record<string, unknown>> | null
   /** 当前会话是否正在生成；用于向卡内派发 GENERATION_* 事件 */
   streaming?: boolean
 }) {
@@ -137,6 +141,7 @@ export const AuthorPanelFrame = memo(function AuthorPanelFrame({
         externalMedia,
         writeContext,
         globalVariables,
+        scopedVariables,
         sessionId,
         chatId: sessionId,
         userName,
@@ -152,6 +157,8 @@ export const AuthorPanelFrame = memo(function AuthorPanelFrame({
       character?.avatar,
       externalMedia,
       writeContext,
+      globalVariables,
+      scopedVariables,
       sessionId,
       userName,
       canWrite,
@@ -435,17 +442,57 @@ export const AuthorPanelFrame = memo(function AuthorPanelFrame({
         }
         const changeList = Array.isArray(changes) ? changes : []
         const createList = Array.isArray(creates) ? creates : []
+        const action = String((data as { action?: unknown }).action ?? '')
+        if (action === 'delete' || action === 'rotate') {
+          const list = (data as { ids?: unknown }).ids
+          const ids = Array.isArray(list) ? list.map(String) : []
+          const begin = Number((data as { begin?: unknown }).begin)
+          const middle = Number((data as { middle?: unknown }).middle)
+          const end = Number((data as { end?: unknown }).end)
+          if (action === 'delete' && ids.length === 0) {
+            postMessagesResult(id, { ok: true, result: {} })
+            return
+          }
+          beginBusy()
+          void request(
+            action === 'delete'
+              ? `/api/sessions/${encodeURIComponent(sessionId)}/st/messages/delete`
+              : `/api/sessions/${encodeURIComponent(sessionId)}/st/messages/rotate`,
+            {
+              method: 'POST',
+              body: JSON.stringify(
+                action === 'delete'
+                  ? { message_ids: ids }
+                  : { begin, middle, end }
+              ),
+            }
+          )
+            .then(() => postMessagesResult(id, { ok: true, result: {} }))
+            .catch((error) =>
+              postMessagesResult(id, {
+                ok: false,
+                error: error instanceof Error ? error.message : String(error),
+              })
+            )
+            .finally(endBusy)
+          return
+        }
         if (changeList.length === 0 && createList.length === 0) {
           postMessagesResult(id, { ok: true, result: { updated: [], created: [] } })
           return
         }
+        const insertBefore = (data as { insert_before?: unknown }).insert_before
         beginBusy()
         void request<{
           updated?: string[]
           created?: Array<{ id?: string; message_id?: number; role?: string }>
         }>(`/api/sessions/${encodeURIComponent(sessionId)}/st/messages`, {
           method: 'PATCH',
-          body: JSON.stringify({ changes: changeList, creates: createList }),
+          body: JSON.stringify({
+            changes: changeList,
+            creates: createList,
+            ...(typeof insertBefore === 'number' ? { insert_before: insertBefore } : {}),
+          }),
         })
           .then((result) =>
             postMessagesResult(id, {
@@ -487,6 +534,16 @@ export const AuthorPanelFrame = memo(function AuthorPanelFrame({
         void request('/api/st/global-vars', {
           method: 'PUT',
           body: JSON.stringify({ variables: (data as { variables?: unknown }).variables || {} }),
+        }).catch(() => undefined)
+        return
+      }
+      if (data.type === AUTHOR_MSG_SCOPE_VARS && sessionId) {
+        void request(`/api/sessions/${encodeURIComponent(sessionId)}/st/scoped-vars`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            scope: String((data as { scope?: unknown }).scope ?? 'character'),
+            variables: (data as { variables?: unknown }).variables || {},
+          }),
         }).catch(() => undefined)
         return
       }

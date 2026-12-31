@@ -122,12 +122,50 @@ export const renderPendingMessage = async (
     content: messageText(item),
   }))
   const segments = splitFencedSegments(raw)
-  const cells = segments
-    .map((segment, index) => ({ segment, index }))
-    .filter((item) => !item.segment.literal)
-    .map((item) => ({ id: `${message.id}#${item.index}`, text: item.segment.text }))
+  type RenderEntry = {
+    mode?: string
+    position?: string
+    index?: number
+    order?: number
+    content?: string
+    template?: string
+    condition?: string
+    valid?: boolean
+    render?: { mode?: string; position?: string; index?: number }
+  }
+  const templateWithRender = template as unknown as
+    | { render?: { entries?: RenderEntry[] } }
+    | undefined
+  const entries = (
+    Array.isArray(templateWithRender?.render?.entries)
+      ? templateWithRender?.render?.entries || []
+      : []
+  ).filter((entry) => entry && entry.valid !== false)
+  const messageIndex = session.messages.findIndex((item) => item.id === message.id)
+  const messageCellIds = new Set<string>()
+  const cells: Array<{ id: string; text: string }> = []
+  segments.forEach((segment, index) => {
+    if (segment.literal) {return}
+    const id = `${message.id}#${index}`
+    messageCellIds.add(id)
+    cells.push({ id, text: segment.text })
+  })
+  const entryMeta = entries.map((entry, index) => {
+    const contentId = `fx-render-${index}`
+    const conditionId = `fx-render-cond-${index}`
+    const text = String(entry.template ?? entry.content ?? '')
+    cells.push({ id: contentId, text })
+    if (entry.condition) {
+      cells.push({
+        id: conditionId,
+        text: `<% if (${entry.condition}) { %>1<% } else { %>0<% } %>`,
+      })
+    }
+    return { entry, contentId, conditionId: entry.condition ? conditionId : '' }
+  })
+  if (!cells.length) {cells.push({ id: message.id, text: '' })}
   const initial = template?.initial || template?.vars?.initial || {}
-  const result = await runTemplateCells(cells.length ? cells : [{ id: message.id, text: '' }], {
+  const result = await runTemplateCells(cells, {
     messageId: message.id,
     scopes,
     initial,
@@ -144,15 +182,51 @@ export const renderPendingMessage = async (
     chat,
     worldbook: session.st?.write_context?.worldbook ?? undefined,
   })
-  if (result.errors.length > 0) {
+  const messageErrors = result.errors.filter((item) =>
+    messageCellIds.has(String(item.cellId || ''))
+  )
+  if (messageErrors.length > 0) {
     // 渲染失败不提交：保留原文（含模板代码），下次刷新会重试；
     // 绝不能把空结果写进消息，否则回复会被“清空”。
-    throw new Error(result.errors[0].message || '模板渲染失败')
+    throw new Error(messageErrors[0].message || '模板渲染失败')
   }
-  const content = segments
+  const errorIds = new Set(result.errors.map((item) => item.cellId))
+  const messageContent = segments
     .map((segment, index) =>
       segment.literal ? segment.text : (result.cells[`${message.id}#${index}`] ?? '')
     )
+    .join('\n')
+  const before: string[] = []
+  const after: string[] = []
+  for (const meta of entryMeta) {
+    const { entry } = meta
+    if (errorIds.has(meta.contentId)) {continue}
+    if (meta.conditionId) {
+      if (errorIds.has(meta.conditionId)) {continue}
+      if ((result.cells[meta.conditionId] ?? '').trim() !== '1') {continue}
+    }
+    const content = result.cells[meta.contentId] ?? ''
+    if (!content) {continue}
+    const render = entry.render || {}
+    const mode = String(render.mode || entry.mode || 'after')
+    const position = String(render.position || entry.position || 'after')
+    const index = render.index ?? entry.index
+    let applies = true
+    if (mode === 'index') {
+      applies = typeof index === 'number' && index === messageIndex
+    } else if (mode === 'before' || mode === 'after') {
+      applies = true
+    } else if (mode === 'unknown' || mode === '') {
+      applies = position === 'before' || position === 'after'
+    } else {
+      applies = false
+    }
+    if (!applies) {continue}
+    if (position === 'before') {before.push(content)}
+    else {after.push(content)}
+  }
+  const content = [...before, messageContent, ...after]
+    .filter((part) => part !== '')
     .join('\n')
   return {
     messageId: message.id,

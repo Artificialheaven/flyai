@@ -15,7 +15,8 @@
 
 export type EjsRender = (
   template: string,
-  context: Record<string, unknown>
+  context: Record<string, unknown>,
+  options?: { withContextDisabled?: boolean }
 ) => Promise<string>
 
 type Segment =
@@ -540,7 +541,7 @@ export const createEjsRuntime = (): EjsRuntime => {
     )
   }
 
-  const compile = (template: string): EjsCompiled => {
+  const templateLines = (template: string): string[] => {
     const lines: string[] = [
       'var __out = "";',
       'var print = function(){ for (var __pi = 0; __pi < arguments.length; __pi += 1) { __out += String(arguments[__pi] == null ? "" : arguments[__pi]); } return ""; };',
@@ -557,20 +558,56 @@ export const createEjsRuntime = (): EjsRuntime => {
       }
     }
     lines.push('return __out;')
+    return lines
+  }
+
+  const compile = (template: string): EjsCompiled => {
+    const lines = templateLines(template)
     return new AsyncFunction('ctx', `with (ctx) {\n${lines.join('\n')}\n}`) as EjsCompiled
   }
 
+  /**
+   * EJS 的 with 关闭模式：模板里的变量改为函数参数，不再走 with(ctx)。
+   * 用于酒馆 EJS 的 `with_context_disabled`（或 `options.with` 为 false）。
+   */
+  const compileDirect = (
+    template: string,
+    keys: string[]
+  ): ((...args: unknown[]) => Promise<string>) => {
+    const lines = templateLines(template)
+    return new AsyncFunction(...keys, lines.join('\n')) as (
+      ...args: unknown[]
+    ) => Promise<string>
+  }
+
   const cache = new Map<string, EjsCompiled>()
-  const render: EjsRender = async (template, context) => {
+  const directCache = new Map<string, { keys: string[]; fn: (...args: unknown[]) => Promise<string> }>()
+  const render: EjsRender = async (template, context, options) => {
+    const base = context || {}
+    const ctx = Object.create(base)
+    if (!('__escape' in base)) {ctx.__escape = escapeHtml}
+    if (options && options.withContextDisabled) {
+      const keys = Object.keys(ctx).filter(
+        (key) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key)
+      )
+      const cacheKey = template + '\u0000' + keys.join(',')
+      let entry = directCache.get(cacheKey)
+      if (!entry) {
+        entry = { keys, fn: compileDirect(template, keys) }
+        if (directCache.size >= 128) {directCache.clear()}
+        directCache.set(cacheKey, entry)
+      }
+      const values = entry.keys.map((key) => ctx[key])
+      const out = String((await entry.fn(...values)) ?? '')
+      if (out.length > MAX_OUTPUT) {throw new Error('模板输出超过 256KB')}
+      return out
+    }
     let fn = cache.get(template)
     if (!fn) {
       fn = compile(template)
       if (cache.size >= 256) {cache.clear()}
       cache.set(template, fn)
     }
-    const base = context || {}
-    const ctx = Object.create(base)
-    if (!('__escape' in base)) {ctx.__escape = escapeHtml}
     const out = String((await fn(ctx)) ?? '')
     if (out.length > MAX_OUTPUT) {throw new Error('模板输出超过 256KB')}
     return out

@@ -60,6 +60,10 @@ export type UserMessage = MessageBranch & {
   origin?: 'card'
   /** 酒馆卡写入的 message.extra（如开场建档标记），刷新后由卡内 getChatMessages 读回 */
   stExtra?: Record<string, unknown>
+  /** 酒馆 message 多页问候：swipes / 当前页 / 每页附加信息 */
+  swipes?: string[]
+  swipeId?: number
+  swipeInfo?: Record<string, unknown>[]
 }
 
 /** 思考块：thinking_delta 累积，签名随 signature_delta 到达；历史轮次的思考服务端会丢弃，不回传 */
@@ -139,6 +143,10 @@ export type AssistantMessage = MessageBranch & {
   origin?: 'card'
   /** 酒馆 message.extra（手机楼层锚点、开场标记等），刷新后由卡内读回 */
   stExtra?: Record<string, unknown>
+  /** 酒馆 message 多页问候：swipes / 当前页 / 每页附加信息 */
+  swipes?: string[]
+  swipeId?: number
+  swipeInfo?: Record<string, unknown>[]
   /** EJS 模板原文（仅输出侧功能开启且含模板时存在） */
   rawContent?: string
   /** false=等待客户端渲染；true=已渲染；缺省=不含模板 */

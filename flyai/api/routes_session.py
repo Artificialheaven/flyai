@@ -11,7 +11,7 @@ import uuid
 from fastapi import APIRouter, Request, HTTPException, UploadFile, File
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from ..ids import InvalidName, check_safe_name
 from ..lore.diff import character_diff, world_diff
@@ -842,6 +842,10 @@ class StMessagePatch(BaseModel):
     name: Optional[str] = None
     # ST message.extra（如小手机的 dal_phone_source 楼层身份），saveChat 落库
     extra: Optional[Dict] = None
+    # 酒馆多页问候：swipes / 当前页 / 每页附加信息
+    swipes: Optional[List[str]] = None
+    swipe_id: Optional[int] = None
+    swipe_info: Optional[List[Dict]] = None
 
 
 class StMessageCreate(BaseModel):
@@ -853,12 +857,17 @@ class StMessageCreate(BaseModel):
     data: Optional[Dict] = None
     extra: Optional[Dict] = None
     is_hidden: Optional[bool] = None
+    swipes: Optional[List[str]] = None
+    swipe_id: Optional[int] = None
+    swipe_info: Optional[List[Dict]] = None
 
 
 class StMessagesBody(BaseModel):
     thread_id: Optional[str] = None
     changes: List[StMessagePatch] = []
     creates: List[StMessageCreate] = []
+    # createChatMessages(..., { insert_before })：从指定楼层前插入
+    insert_before: Optional[int] = None
 
 
 @router.patch("/sessions/{sid}/st/messages")
@@ -918,6 +927,22 @@ def st_patch_messages(sid: str, body: StMessagesBody, request: Request):
             if _json_size(change.extra) > _ST_MVU_MAX_BYTES:
                 raise HTTPException(413, "extra 超过 128KB 上限")
             target.st_extra = copy.deepcopy(change.extra)
+        if change.swipes is not None:
+            if not all(isinstance(x, str) for x in change.swipes):
+                raise HTTPException(400, "swipes 必须是字符串数组")
+            target.swipes = list(change.swipes)
+        if change.swipe_info is not None:
+            target.swipe_info = copy.deepcopy(change.swipe_info)
+        if change.swipe_id is not None:
+            target.swipe_id = max(0, int(change.swipe_id))
+            if change.message is None and target.swipes:
+                idx = target.swipe_id
+                if 0 <= idx < len(target.swipes):
+                    target.content = target.swipes[idx]
+        elif change.message is not None and target.swipes is not None:
+            idx = target.swipe_id or 0
+            if 0 <= idx < len(target.swipes):
+                target.swipes[idx] = target.content or ""
         updated.append(change.id)
     for create in body.creates:
         role = create.role if create.role in ("user", "assistant", "system") else "user"
@@ -941,6 +966,12 @@ def st_patch_messages(sid: str, body: StMessagesBody, request: Request):
             display_data = env["display_data"]
             delta_data = env["delta_data"]
             init_lorebooks = env["initialized_lorebooks"]
+        swipes = None
+        if create.swipes is not None:
+            if not all(isinstance(x, str) for x in create.swipes):
+                raise HTTPException(400, "swipes 必须是字符串数组")
+            swipes = list(create.swipes)
+        swipe_id = max(0, int(create.swipe_id)) if create.swipe_id is not None else None
         msg = Message(
             role=role,
             content=str(create.message or ""),
@@ -951,12 +982,23 @@ def st_patch_messages(sid: str, body: StMessagesBody, request: Request):
             delta_data=delta_data,
             initialized_lorebooks=init_lorebooks,
             st_extra=copy.deepcopy(create.extra) if create.extra is not None else None,
+            swipes=swipes,
+            swipe_id=swipe_id,
+            swipe_info=copy.deepcopy(create.swipe_info)
+            if create.swipe_info is not None
+            else None,
             origin="card",
         )
-        t.messages.append(msg)
+        insert_at = None
+        if body.insert_before is not None:
+            insert_at = max(0, min(int(body.insert_before), len(t.messages)))
+            insert_at += len(created)
+            t.messages.insert(insert_at, msg)
+        else:
+            t.messages.append(msg)
         # 新建的最后一条楼层带 MVU 信封（如开场初始化）：同步会话级状态，
         # 面板与下一轮提示词立即可见，不必等 AI 回复再写一次 UpdateVariable。
-        if stat_data is not None:
+        if stat_data is not None and t.messages[-1] is msg:
             s.mvu = dict(getattr(s, "mvu", None) or {})
             s.mvu["stat_data"] = copy.deepcopy(stat_data)
             if display_data is not None:
@@ -968,13 +1010,137 @@ def st_patch_messages(sid: str, body: StMessagesBody, request: Request):
         created.append(
             {
                 "id": msg.id,
-                "message_id": len(t.messages) - 1,
+                "message_id": t.messages.index(msg),
                 "role": msg.role,
             }
         )
     if updated or created:
         sc.store.save_merged(s)
     return {"updated": updated, "created": created}
+
+
+class StMessageDeleteBody(BaseModel):
+    thread_id: Optional[str] = None
+    # 楼层索引（可负数，从末尾数）或后端消息 id
+    message_ids: List[Union[int, str]] = []
+
+
+class StMessageRotateBody(BaseModel):
+    thread_id: Optional[str] = None
+    begin: int = 0
+    middle: int = 0
+    end: int = 0
+
+
+@router.post("/sessions/{sid}/st/messages/delete")
+def st_delete_messages(sid: str, body: StMessageDeleteBody, request: Request):
+    """卡内 deleteChatMessages 持久化：按楼层索引/消息 id 删除并重算 MVU 状态。"""
+    _state, sc, s = _st_write_guard(request, sid)
+    t = _st_dm_thread(s, body.thread_id)
+    if len(body.message_ids) > 200:
+        raise HTTPException(400, "单次删除超过 200 条上限")
+    total = len(t.messages)
+    indexes = set()
+    removed_ids = []
+    for raw in body.message_ids:
+        if isinstance(raw, bool):
+            continue
+        if isinstance(raw, int):
+            idx = raw + total if raw < 0 else raw
+            if 0 <= idx < total:
+                indexes.add(idx)
+        else:
+            for idx, m in enumerate(t.messages):
+                if getattr(m, "id", "") == str(raw):
+                    indexes.add(idx)
+                    break
+    for idx in sorted(indexes, reverse=True):
+        removed = t.messages.pop(idx)
+        removed_ids.append(removed.id)
+    if indexes:
+        from ..st import mvu as st_mvu
+
+        st_mvu.recompute_state(s, t.messages)
+        sc.store.save_merged(s)
+    return {"ok": True, "removed": len(indexes), "removed_ids": removed_ids}
+
+
+@router.post("/sessions/{sid}/st/messages/rotate")
+def st_rotate_messages(sid: str, body: StMessageRotateBody, request: Request):
+    """卡内 rotateChatMessages 持久化：把 [middle,end) 移到 [begin,middle) 前面。"""
+    _state, sc, s = _st_write_guard(request, sid)
+    t = _st_dm_thread(s, body.thread_id)
+    total = len(t.messages)
+    if not (0 <= body.begin <= body.middle <= body.end <= total):
+        raise HTTPException(400, "rotate 范围不合法")
+    if body.begin == body.middle or body.middle == body.end:
+        return {"ok": True}
+    t.messages[body.begin : body.end] = (
+        t.messages[body.middle : body.end] + t.messages[body.begin : body.middle]
+    )
+    from ..st import mvu as st_mvu
+
+    st_mvu.recompute_state(s, t.messages)
+    sc.store.save_merged(s)
+    return {"ok": True}
+
+
+def _st_scoped_keys(sc, s) -> Dict[str, str]:
+    """分层变量的存储键：角色按卡 id、预设按当前启用预设，扩展/脚本各一份。"""
+    character = str(getattr(s, "character_id", "") or "default")
+    settings = getattr(sc, "user_settings", None)
+    preset = str(getattr(settings, "active_preset_id", "") or "default")
+    return {
+        "character": character,
+        "preset": preset,
+        "extension": "default",
+        "script": "default",
+    }
+
+
+class StScopedVarsBody(BaseModel):
+    scope: str = "character"
+    variables: Dict[str, Any] = {}
+
+
+@router.get("/sessions/{sid}/st/scoped-vars")
+def st_get_scoped_vars(sid: str, request: Request):
+    """卡内分层变量（character/preset/extension/script）读取。"""
+    sc = request.app.state.flyai.user(request)
+    _safe_sid(sid)
+    s = sc.store.get(sid)
+    if s is None:
+        raise HTTPException(404, "会话不存在")
+    from .routes_st import _global_vars_table
+
+    table = _global_vars_table(sc)
+    scopes = {}
+    for scope, key in _st_scoped_keys(sc, s).items():
+        doc = table.get(f"scope:{scope}:{key}")
+        scopes[scope] = doc if isinstance(doc, dict) else {}
+    return {"ok": True, "scopes": scopes}
+
+
+@router.put("/sessions/{sid}/st/scoped-vars")
+def st_put_scoped_vars(sid: str, body: StScopedVarsBody, request: Request):
+    """卡内分层变量写入（与 global-vars 共用用户变量库，按 scope:key 分区）。"""
+    sc = request.app.state.flyai.user(request)
+    _safe_sid(sid)
+    s = sc.store.get(sid)
+    if s is None:
+        raise HTTPException(404, "会话不存在")
+    if body.scope not in ("character", "preset", "extension", "script"):
+        raise HTTPException(400, "scope 不合法")
+    if not isinstance(body.variables, dict):
+        raise HTTPException(400, "variables 必须是对象")
+    raw = json.dumps(body.variables, ensure_ascii=False)
+    if len(raw.encode("utf-8")) > 1024 * 1024:
+        raise HTTPException(413, "作用域变量超过 1MB")
+    from .routes_st import _global_vars_table
+
+    key = _st_scoped_keys(sc, s)[body.scope]
+    _global_vars_table(sc).put(f"scope:{body.scope}:{key}", body.variables)
+    return {"ok": True}
 
 
 class AuthorStateBody(BaseModel):
@@ -1793,6 +1959,23 @@ def _st_payload(s, char, lore, user_settings, cfg=None,
             "message": template_message if isinstance(template_message, dict) else {},
         },
     }
+
+    # [RENDER] 输出侧条目：客户端落库前执行，不下发到提示词。
+    render_entries = []
+    if template_flags["output_enabled"]:
+        try:
+            from ..template.markers import collect_render_entries
+
+            tables = []
+            if char is not None:
+                tables.append(getattr(char, "table", None) or [])
+            world = effective_world(s, lore) if lore is not None else None
+            if world is not None:
+                tables.append(getattr(world, "table", None) or [])
+            render_entries = collect_render_entries(tables)
+        except Exception:
+            render_entries = []
+    template_flags["render"] = {"entries": render_entries}
 
     fallback = list(getattr(char, "regex_scripts", None) or []) if char else []
     # 启用预设附带的全局正则：与卡正则同受展示开关控制

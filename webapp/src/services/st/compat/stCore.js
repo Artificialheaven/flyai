@@ -116,15 +116,24 @@
       var swipes = raw && Array.isArray(raw.swipes) && raw.swipes.length
         ? raw.swipes.slice()
         : [text];
-      var swipeId = raw && typeof raw.swipe_id === 'number' ? raw.swipe_id : 0;
+      var rawSwipeId = raw && typeof raw.swipe_id === 'number'
+        ? raw.swipe_id
+        : (raw && typeof raw.swipeId === 'number' ? raw.swipeId : 0);
+      var swipeId = rawSwipeId;
       if (swipeId < 0 || swipeId >= swipes.length) {swipeId = 0;}
-      var swipesData = raw && Array.isArray(raw.swipes_data)
-        ? raw.swipes_data.slice()
+      var rawSwipesData = raw && Array.isArray(raw.swipes_data)
+        ? raw.swipes_data
+        : (raw && Array.isArray(raw.swipesData) ? raw.swipesData : null);
+      var swipesData = rawSwipesData
+        ? rawSwipesData.slice()
         : swipes.map(function (_, i) {
             return i === swipeId ? ST.messageData(raw) : {};
           });
-      var swipesInfo = raw && Array.isArray(raw.swipes_info)
-        ? raw.swipes_info.slice()
+      var rawSwipesInfo = raw && Array.isArray(raw.swipes_info)
+        ? raw.swipes_info
+        : (raw && Array.isArray(raw.swipeInfo) ? raw.swipeInfo : null);
+      var swipesInfo = rawSwipesInfo
+        ? rawSwipesInfo.slice()
         : swipes.map(function () { return {}; });
       out.swipe_id = swipeId;
       out.swipes = swipes;

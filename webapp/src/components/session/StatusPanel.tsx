@@ -245,6 +245,10 @@ const PanelBody = ({
   }, [htmlEnabled, statData, hasAuthorScripts, effectivePanels, panelScripts, macroNames, t])
   const rows = useMemo(() => (statData ? statDataRows(statData) : []), [statData])
   const [globalVariables, setGlobalVariables] = useState<Record<string, unknown> | null>(null)
+  const [scopedVariables, setScopedVariables] = useState<Record<
+    string,
+    Record<string, unknown>
+  > | null>(null)
   useEffect(() => {
     let cancelled = false
     void request<{ variables: Record<string, unknown> }>('/api/st/global-vars')
@@ -252,6 +256,25 @@ const PanelBody = ({
         if (!cancelled) {setGlobalVariables(data.variables || {})}
       })
       .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [sessionId])
+  useEffect(() => {
+    if (!sessionId) {
+      setScopedVariables({})
+      return
+    }
+    let cancelled = false
+    void request<{ scopes?: Record<string, Record<string, unknown>> }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/st/scoped-vars`
+    )
+      .then((data) => {
+        if (!cancelled) {setScopedVariables(data.scopes || {})}
+      })
+      .catch(() => {
+        if (!cancelled) {setScopedVariables({})}
+      })
     return () => {
       cancelled = true
     }
@@ -283,6 +306,7 @@ const PanelBody = ({
                   actionMessageId={actionMessageId}
                   writeContext={writeContext}
                   globalVariables={globalVariables}
+                  scopedVariables={scopedVariables}
                   streaming={streaming}
                 />
               ) : runScripts && options.jsSandbox && (item.app || /<script[\s>]/i.test(item.html)) ? (

@@ -528,6 +528,13 @@ const mapMessage = (
       ...(source.st_extra && typeof source.st_extra === 'object'
         ? { stExtra: source.st_extra }
         : {}),
+      ...(Array.isArray(source.swipes) && source.swipes.length
+        ? { swipes: source.swipes.map(String) }
+        : {}),
+      ...(typeof source.swipe_id === 'number' ? { swipeId: source.swipe_id } : {}),
+      ...(Array.isArray(source.swipe_info) && source.swipe_info.length
+        ? { swipeInfo: source.swipe_info }
+        : {}),
     }
     return { message, files: stored }
   }
@@ -578,6 +585,13 @@ const mapMessage = (
       ...(source.origin === 'card' ? { origin: 'card' as const } : {}),
       ...(source.st_extra && typeof source.st_extra === 'object'
         ? { stExtra: source.st_extra }
+        : {}),
+      ...(Array.isArray(source.swipes) && source.swipes.length
+        ? { swipes: source.swipes.map(String) }
+        : {}),
+      ...(typeof source.swipe_id === 'number' ? { swipeId: source.swipe_id } : {}),
+      ...(Array.isArray(source.swipe_info) && source.swipe_info.length
+        ? { swipeInfo: source.swipe_info }
         : {}),
       // 自动回忆挂在本次发言的回复上，重画/刷新后保持同样的折叠组
       recall: source.recall?.length ? toRecallItems(source.recall) : undefined,

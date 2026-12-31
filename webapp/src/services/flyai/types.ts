@@ -191,6 +191,10 @@ export type Message = {
   template_render_id?: string | null
   /** 酒馆卡消息扩展字段：卡内 createChatMessages 写入，刷新后读回 */
   st_extra?: Record<string, unknown> | null
+  /** 酒馆 message 多页问候：swipes / 当前页 / 每页附加信息 */
+  swipes?: string[] | null
+  swipe_id?: number | null
+  swipe_info?: Record<string, unknown>[] | null
 }
 
 /** 内容库角色卡（当前阶段只用到展示/绑定所需字段，完整编辑器类型后续补齐） */

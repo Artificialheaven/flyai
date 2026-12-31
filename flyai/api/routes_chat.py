@@ -1837,6 +1837,8 @@ async def submit_chat(state, sc, req: ChatRequest, run_manager=None):
                         history=session.messages,
                         char=character,
                         user=user_char,
+                        world=world,
+                        preset=active_preset,
                     )
             done_data = None
             async for (ev, data) in run_agent_loop(
@@ -2742,6 +2744,8 @@ async def _chat_in_thread(state, sc, session, req: ChatRequest, provider=None,
                             char=char,
                             user=user_char,
                             group=[m for m in speakers if m is not spk],
+                            world=world,
+                            preset=active_preset,
                         )
                 # P3 LIVE_CTX：按本座位角色的心情/约定组装尾部实时块
                 live_block = await render_for_turn(

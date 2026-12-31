@@ -111,9 +111,38 @@ def fuzzy_hit(term: str, text: str) -> bool:
     return False
 
 
+_SPECIAL_TITLE_RE = re.compile(
+    r"^\s*\[(?:GENERATE|RENDER|INJECT)(?::|\])", re.IGNORECASE
+)
+_SPECIAL_DECORATOR_RE = re.compile(
+    r"^(?:@@(?:generate|render|inject)[^\n]*\n?)+", re.IGNORECASE
+)
+
+
+def entry_special_marker(entry: LoreEntry) -> bool:
+    """[GENERATE]/[RENDER]/@INJECT 条目只由 EJS 链路消费，不做普通注入。"""
+    title = str(getattr(entry, "title", "") or "")
+    if _SPECIAL_TITLE_RE.match(title):
+        return True
+    content = str(getattr(entry, "content", "") or "").lstrip()
+    if content.startswith("@INJECT"):
+        return True
+    for line in content.splitlines():
+        if not line.startswith("@@"):
+            break
+        lowered = line.lower()
+        if lowered.startswith(("@@generate", "@@render", "@@inject")):
+            return True
+    return False
+
+
 def entry_enabled(entry: LoreEntry) -> bool:
     """ST disable：False 的条目在任何注入路径都不生效。"""
-    return getattr(entry, "enabled", True) is not False
+    if getattr(entry, "enabled", True) is False:
+        return False
+    if entry_special_marker(entry):
+        return False
+    return True
 
 
 def entry_constant(entry: LoreEntry) -> bool:

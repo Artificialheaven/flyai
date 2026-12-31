@@ -17,14 +17,21 @@ from flyai.api.routes_session import (
     StCharacterBody,
     StChatMetadataBody,
     StMessageCreate,
+    StMessageDeleteBody,
     StMessagePatch,
+    StMessageRotateBody,
     StMessagesBody,
     StMvuBody,
+    StScopedVarsBody,
     StWorldBody,
     author_state,
     session_set_character,
+    st_delete_messages,
     st_get_chat_metadata,
+    st_get_scoped_vars,
     st_patch_messages,
+    st_put_scoped_vars,
+    st_rotate_messages,
     st_set_chat_metadata,
     st_write_character,
     st_write_mvu,
@@ -716,3 +723,87 @@ def test_create_messages_rejects_bad_extra(tmp_path):
             request,
         )
     assert ei.value.status_code == 400
+
+
+def test_patch_messages_swipes_and_create_insert_before(tmp_path):
+    _state, _sc, request, _lore, store = _env(tmp_path)
+    s, _m, t = _dm(store)
+    first = _append(t, "第一页", swipes=["第一页", "第二页"], swipe_id=0)
+    store.save(s)
+    out = st_patch_messages(
+        s.id,
+        StMessagesBody(
+            changes=[
+                StMessagePatch(
+                    id=first.id,
+                    swipe_id=1,
+                    swipe_info=[{"title": "页1"}, {"title": "页2"}],
+                )
+            ],
+            creates=[
+                StMessageCreate(
+                    role="assistant", message="插到最前", swipes=["插到最前"]
+                )
+            ],
+            insert_before=0,
+        ),
+        request,
+    )
+    assert out["updated"] == [first.id]
+    assert out["created"][0]["message_id"] == 0
+    saved = store.get(s.id)
+    assert [m.content for m in saved.threads[0].messages] == ["插到最前", "第二页"]
+    assert saved.threads[0].messages[1].swipe_id == 1
+    assert saved.threads[0].messages[1].swipe_info[1]["title"] == "页2"
+
+
+def test_delete_and_rotate_messages_persist(tmp_path):
+    _state, _sc, request, _lore, store = _env(tmp_path)
+    s, _m, t = _dm(store)
+    for text in ["a", "b", "c", "d"]:
+        _append(t, text)
+    store.save(s)
+    st_rotate_messages(
+        s.id,
+        StMessageRotateBody(begin=1, middle=2, end=4),
+        request,
+    )
+    saved = store.get(s.id)
+    assert [m.content for m in saved.threads[0].messages] == ["a", "c", "d", "b"]
+    out = st_delete_messages(
+        s.id,
+        StMessageDeleteBody(message_ids=[0, -1]),
+        request,
+    )
+    assert out["removed"] == 2
+    saved = store.get(s.id)
+    assert [m.content for m in saved.threads[0].messages] == ["c", "d"]
+
+
+def test_scoped_vars_roundtrip_and_validation(tmp_path):
+    _state, sc, request, _lore, store = _env(tmp_path)
+    sc.data_dir = tmp_path
+    sc.user_settings.active_preset_id = "p1"
+    s, _m, _t = _dm(store)
+    s.character_id = "c9"
+    store.save(s)
+    out = st_put_scoped_vars(
+        s.id,
+        StScopedVarsBody(scope="character", variables={"好感": 3}),
+        request,
+    )
+    assert out == {"ok": True}
+    st_put_scoped_vars(
+        s.id,
+        StScopedVarsBody(scope="preset", variables={"theme": "dark"}),
+        request,
+    )
+    got = st_get_scoped_vars(s.id, request)
+    assert got["scopes"]["character"] == {"好感": 3}
+    assert got["scopes"]["preset"] == {"theme": "dark"}
+    assert got["scopes"]["extension"] == {}
+    with pytest.raises(HTTPException) as err:
+        st_put_scoped_vars(
+            s.id, StScopedVarsBody(scope="chat", variables={}), request
+        )
+    assert err.value.status_code == 400

@@ -22,7 +22,13 @@ import logging
 from dataclasses import replace
 from typing import Any, Dict, List, Optional, Sequence
 
-from ..template.markers import collect_entries, collect_initial_variables
+from ..schemas import Message
+from ..template.markers import (
+    collect_entries,
+    collect_generate_entries,
+    collect_inject_entries,
+    collect_initial_variables,
+)
 from ..template.output import contains_template, strip_template_markers
 from ..template.vars import TemplateOpError, apply_ops, json_safe
 
@@ -76,9 +82,9 @@ def _char_view(character: Any) -> Dict[str, Any]:
     get = lambda name: getattr(character, name, "") or ""  # noqa: E731
     return {
         "name": get("name"),
-        "description": _truncate(get("description"), 4000),
+        "description": _truncate(get("description") or get("intro"), 4000),
         "personality": _truncate(get("personality"), 2000),
-        "scenario": _truncate(get("scenario"), 2000),
+        "scenario": _truncate(get("scenario") or get("background"), 2000),
     }
 
 
@@ -87,8 +93,128 @@ def _user_view(character: Any, fallback: str = "") -> Dict[str, Any]:
         return {"name": fallback}
     return {
         "name": getattr(character, "name", "") or fallback,
-        "description": _truncate(getattr(character, "description", ""), 2000),
+        "description": _truncate(
+            getattr(character, "description", "") or getattr(character, "intro", ""),
+            2000,
+        ),
     }
+
+
+def _char_data_view(character: Any) -> Dict[str, Any]:
+    """getchar/getCharData 使用的角色扩展数据（ST 字段映射）。"""
+    view = _char_view(character)
+    if not view:
+        return {}
+    get = lambda name: getattr(character, name, "") or ""  # noqa: E731
+    view.update({
+        "first_mes": _truncate(get("first_mes"), 2000),
+        "mes_example": _truncate(get("mes_example"), 2000),
+        "system_prompt": _truncate(get("system_prompt"), 2000),
+        "post_history_instructions": _truncate(
+            get("post_history_instructions"), 2000
+        ),
+        "avatar": get("avatar"),
+    })
+    return view
+
+
+def _plain_entry(entry: Any) -> Dict[str, Any]:
+    if isinstance(entry, dict):
+        return dict(entry)
+    try:
+        if hasattr(entry, "to_dict"):
+            data = entry.to_dict()
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    try:
+        import dataclasses
+
+        if dataclasses.is_dataclass(entry):
+            return dataclasses.asdict(entry)
+    except Exception:
+        pass
+    return {}
+
+
+def _world_name(world: Any) -> str:
+    if world is None:
+        return ""
+    if isinstance(world, dict):
+        return str(world.get("name") or "")
+    return str(getattr(world, "name", "") or "")
+
+
+def _world_view(world: Any, table: Sequence[Any]) -> Optional[Dict[str, Any]]:
+    if world is None and not table:
+        return None
+    name = _world_name(world) or "世界书"
+    entries: List[Dict[str, Any]] = []
+    used = 0
+    for item in table or []:
+        data = _plain_entry(item)
+        if not data:
+            continue
+        keys = data.get("keys")
+        if not isinstance(keys, list):
+            keys = data.get("key") or []
+        if isinstance(keys, str):
+            keys = [k.strip() for k in keys.replace("，", ",").split(",") if k.strip()]
+        content = _truncate(data.get("content"), 4000)
+        if used + len(content) > 100 * 1024:
+            break
+        used += len(content)
+        title = data.get("title") or data.get("comment") or ""
+        entries.append({
+            "uid": data.get("uid"),
+            "comment": data.get("comment") or title,
+            "title": title,
+            "memo": data.get("memo") or title,
+            "key": keys,
+            "keys": keys,
+            "content": content,
+            "world": name,
+            "order": data.get("insert_order", data.get("order", 100)),
+            "position": data.get("position", 0),
+            "disable": not bool(data.get("enabled", True)),
+        })
+    return {"name": name, "entries": entries}
+
+
+def _preset_view(preset: Any) -> Dict[str, Any]:
+    if preset is None:
+        return {}
+    if isinstance(preset, dict):
+        name = preset.get("name") or ""
+        blocks = preset.get("blocks") or []
+        params = preset.get("params") if isinstance(preset.get("params"), dict) else {}
+    else:
+        name = getattr(preset, "name", "") or ""
+        blocks = getattr(preset, "blocks", None) or []
+        params = getattr(preset, "params", None)
+        params = params if isinstance(params, dict) else {}
+    out_blocks: List[Dict[str, Any]] = []
+    used = 0
+    for block in blocks:
+        data = _plain_entry(block)
+        if not data:
+            continue
+        content = _truncate(data.get("content"), 4000)
+        if used + len(content) > 100 * 1024:
+            break
+        used += len(content)
+        out_blocks.append({
+            "name": data.get("name") or "",
+            "content": content,
+            "enabled": bool(data.get("enabled", True)),
+            "role": data.get("role") or "system",
+            "position": data.get("position") or "main",
+            "depth": data.get("depth", 4),
+            "insert_order": data.get("insert_order", 100),
+            "identifier": data.get("identifier") or "",
+        })
+    return {"name": name, "blocks": out_blocks, "params": copy.deepcopy(params)}
 
 
 def _chat_view(history: Sequence[Any]) -> List[Dict[str, Any]]:
@@ -142,6 +268,7 @@ class PromptTemplateBridge:
         timeout: float = DEFAULT_TIMEOUT,
         world: Any = None,
         tables: Optional[Sequence[Any]] = None,
+        preset: Any = None,
     ):
         self.run = run
         self.session = session
@@ -153,10 +280,15 @@ class PromptTemplateBridge:
         self.timeout = max(0.2, float(timeout))
         self._char_source = char
         self._world = world
+        self._preset = preset
         self._extra_tables = list(tables or [])
         self._initial_cache: Optional[Dict[str, Any]] = None
         self._parsed_entries_cache: Optional[List[Dict[str, Any]]] = None
+        self._special_cache: Optional[tuple] = None
+        self._generated_once: set = set()
+        self._injected_once: set = set()
         self._char = _char_view(char)
+        self._char_data = _char_data_view(char)
         self._user = _user_view(user)
         self._group = [
             {"name": getattr(item, "name", "") or ""}
@@ -235,6 +367,23 @@ class PromptTemplateBridge:
                 self._parsed_entries_cache = []
         return copy.deepcopy(self._parsed_entries_cache)
 
+    def special_entries(self) -> tuple:
+        """``[GENERATE]`` 与 ``@INJECT`` 条目（按各自规则排序）。"""
+        if self._special_cache is None:
+            tables = self._entry_tables()
+            try:
+                generate = collect_generate_entries(tables)
+            except Exception:
+                logger.exception("解析 [GENERATE] 条目失败")
+                generate = []
+            try:
+                inject = collect_inject_entries(tables)
+            except Exception:
+                logger.exception("解析 @INJECT 条目失败")
+                inject = []
+            self._special_cache = (generate, inject)
+        return self._special_cache
+
     def initial_variables(self) -> Dict[str, Any]:
         """``initial`` 作用域：会话已有初值 + 角色卡/世界书中的初始变量条目。"""
         if self._initial_cache is not None:
@@ -286,6 +435,9 @@ class PromptTemplateBridge:
         phone_mainline = author.get("phone_mainline")
         initial = self.initial_variables()
         message_scopes, last_message_id = self._message_scopes()
+        world_source = getattr(self.session, "world_override", None) or self._world
+        world_table = self._table_of(world_source) or []
+        preset = _preset_view(self._preset)
         context = {
             # 深拷贝：事件会缓存在 run 里供断线重放，不能在 apply_ops 时被改掉
             "scopes": {
@@ -302,9 +454,13 @@ class PromptTemplateBridge:
             "defaultScope": "local",
             "escapeOutput": False,
             "char": self._char,
+            "charData": self._char_data,
             "user": self._user,
             "group": self._group,
             "chat": _chat_view(self.history),
+            "worldbook": _world_view(world_source, world_table),
+            "preset": preset,
+            "presets": [preset] if preset else [],
             # 卡片手机模块通过 DALPhoneMainline.read() 注入主线往来
             "phoneMainline": phone_mainline if isinstance(phone_mainline, str) else "",
         }
@@ -486,6 +642,301 @@ class PromptTemplateBridge:
             self._global = gvars
             self._ops_applied += 1
 
+    # ---------- [GENERATE] / @INJECT ----------
+
+    @staticmethod
+    def _new_message(role: str, content: str) -> Any:
+        return Message(role=role, content=content, template_source=True)
+
+    @staticmethod
+    def _entry_key(kind: str, entry: Dict[str, Any]) -> tuple:
+        uid = entry.get("uid")
+        if uid not in (None, ""):
+            return (kind, "uid", str(uid))
+        return (
+            kind,
+            "entry",
+            str(entry.get("title") or entry.get("title_plain") or ""),
+            entry.get("order"),
+            entry.get("mode"),
+            entry.get("index"),
+        )
+
+    @staticmethod
+    def _decorator_names(entry: Dict[str, Any]) -> List[str]:
+        names = entry.get("decorators") or []
+        out: List[str] = []
+        for name in names:
+            if isinstance(name, str):
+                out.append(name.replace("-", "_"))
+            elif isinstance(name, dict):
+                value = name.get("name") or ""
+                if value:
+                    out.append(str(value).replace("-", "_"))
+        return out
+
+    def _add_cell(
+        self,
+        cells: List[Dict[str, Any]],
+        seen: set,
+        text: str,
+        role: str = "system",
+    ) -> Optional[str]:
+        if not isinstance(text, str) or not contains_template(text):
+            return None
+        cid = cell_id(text)
+        if cid in seen or cid in self._rendered:
+            return cid
+        if len(text.encode("utf-8")) > MAX_CELL_INPUT_BYTES:
+            raise TemplatePromptError("模板单元格过大（超过 512KB）")
+        if len(cells) >= MAX_CELLS:
+            raise TemplatePromptError("模板单元格过多")
+        seen.add(cid)
+        cells.append({"id": cid, "text": text, "role": role})
+        return cid
+
+    def _prepare_special(
+        self,
+        cells: List[Dict[str, Any]],
+    ) -> List[tuple]:
+        """把 [GENERATE]/@INJECT 条目的条件与模板加入本轮单元格。"""
+        generate, inject = self.special_entries()
+        seen = {c["id"] for c in cells}
+        meta: List[tuple] = []
+        for kind, entries in (("generate", generate), ("inject", inject)):
+            for entry in entries:
+                if not entry.get("valid", True):
+                    continue
+                if "dont_activate" in self._decorator_names(entry):
+                    continue
+                cond_text = str(entry.get("condition") or "").strip()
+                cond_id = None
+                if cond_text:
+                    cond_src = (
+                        "<% if (" + cond_text + ") { %>1<% } else { %>0<% } %>"
+                    )
+                    cond_id = self._add_cell(cells, seen, cond_src)
+                template = str(entry.get("template") or entry.get("content") or "")
+                content_id = None
+                if contains_template(template):
+                    content_id = self._add_cell(cells, seen, template)
+                meta.append((kind, entry, content_id, cond_id))
+        return meta
+
+    def _entry_content(
+        self,
+        entry: Dict[str, Any],
+        content_id: Optional[str],
+        cond_id: Optional[str],
+    ) -> Optional[str]:
+        if cond_id:
+            cond_value = (self._rendered.get(cond_id) or "").strip()
+            if cond_value != "1":
+                return None
+        if content_id is not None:
+            if content_id not in self._rendered:
+                return None
+            return self._rendered[content_id]
+        return str(entry.get("template") or entry.get("content") or "")
+
+    @staticmethod
+    def _role_of(message: Any) -> str:
+        return str(getattr(message, "role", "") or "").lower()
+
+    @staticmethod
+    def _regex_for(entry: Dict[str, Any]):
+        import re
+
+        data = entry.get("generate")
+        data = data if isinstance(data, dict) else {}
+        pattern = entry.get("pattern") or data.get("pattern") or ""
+        if not pattern:
+            return None
+        flags_text = str(entry.get("flags") or data.get("flags") or "")
+        flags = 0
+        if "i" in flags_text or not flags_text:
+            flags |= re.IGNORECASE
+        if "m" in flags_text:
+            flags |= re.MULTILINE
+        if "s" in flags_text:
+            flags |= re.DOTALL
+        try:
+            return re.compile(str(pattern), flags)
+        except re.error:
+            logger.warning("无效的 [GENERATE] 正则：%r", pattern)
+            return None
+
+    def _insert_generated(
+        self,
+        messages: List[Any],
+        entries: List[tuple],
+    ) -> List[Any]:
+        if not entries:
+            return messages
+        out = list(messages)
+        base = list(out)
+        prepend: List[str] = []
+        append: List[str] = []
+        buckets: Dict[int, Dict[str, List[str]]] = {}
+        for entry, content in entries:
+            key = self._entry_key("generate", entry)
+            if key in self._generated_once:
+                continue
+            mode = str(entry.get("mode") or "after")
+            position = str(entry.get("position") or "")
+            if mode == "before":
+                self._generated_once.add(key)
+                prepend.append(content)
+                continue
+            if mode == "after":
+                self._generated_once.add(key)
+                append.append(content)
+                continue
+            side = "after" if position == "after" else "before"
+            target = None
+            if mode == "index":
+                idx = entry.get("index")
+                if (
+                    not isinstance(idx, int) or isinstance(idx, bool)
+                    or idx < 0 or idx >= len(base)
+                ):
+                    logger.warning(
+                        "[GENERATE] index 越界，已丢弃：%r", entry.get("index")
+                    )
+                    continue
+                target = base[idx]
+            elif mode == "regex":
+                rx = self._regex_for(entry)
+                if rx is None:
+                    continue
+                for message in base:
+                    text = getattr(message, "content", "") or ""
+                    if isinstance(text, str) and rx.search(text):
+                        target = message
+                        break
+                if target is None:
+                    logger.info("[GENERATE] 正则未命中任何消息，已丢弃")
+                    continue
+            else:
+                continue
+            self._generated_once.add(key)
+            bucket = buckets.setdefault(id(target), {"before": [], "after": []})
+            bucket[side].append(content)
+        if not prepend and not append and not buckets:
+            return out
+        msgs: List[Any] = []
+        for content in prepend:
+            msgs.append(self._new_message("system", content))
+        for message in out:
+            bucket = buckets.get(id(message))
+            if bucket:
+                for content in bucket["before"]:
+                    msgs.append(self._new_message("system", content))
+            msgs.append(message)
+            if bucket:
+                for content in bucket["after"]:
+                    msgs.append(self._new_message("system", content))
+        for content in append:
+            msgs.append(self._new_message("system", content))
+        return msgs
+
+    @staticmethod
+    def _inject_regex(entry: Dict[str, Any]):
+        import re
+
+        data = entry.get("inject")
+        data = data if isinstance(data, dict) else {}
+        pattern = data.get("pattern") or data.get("regex") or entry.get("pattern")
+        if not pattern:
+            return None
+        flags_text = str(data.get("regex_flags") or data.get("flags") or "")
+        flags = re.IGNORECASE if ("i" in flags_text or not flags_text) else 0
+        if "m" in flags_text:
+            flags |= re.MULTILINE
+        if "s" in flags_text:
+            flags |= re.DOTALL
+        try:
+            return re.compile(str(pattern), flags)
+        except re.error:
+            logger.warning("无效的 @INJECT 正则：%r", pattern)
+            return None
+
+    def _apply_inject(
+        self,
+        messages: List[Any],
+        entries: List[tuple],
+    ) -> List[Any]:
+        if not entries:
+            return messages
+        out = list(messages)
+        snapshot = list(out)
+        points: List[tuple] = []
+        total = 0
+        seq = 0
+        for entry, content in entries:
+            key = self._entry_key("inject", entry)
+            if key in self._injected_once:
+                continue
+            data = entry.get("inject")
+            data = data if isinstance(data, dict) else {}
+            mode = str(data.get("mode") or "")
+            at = str(data.get("at") or "before")
+            role = str(data.get("role") or "system").lower()
+            if role not in ("system", "user", "assistant"):
+                role = "system"
+            point: Optional[int] = None
+            if mode == "pos" or (not mode and data.get("pos") is not None):
+                pos = data.get("pos")
+                if not isinstance(pos, int) or isinstance(pos, bool):
+                    continue
+                point = 0 if pos == 0 else (pos - 1 if pos > 0 else len(snapshot) + pos)
+                point = max(0, min(len(snapshot), point))
+            elif mode == "target" or (not mode and data.get("target")):
+                target_role = str(data.get("target") or "system").lower()
+                matches = [
+                    m for m in snapshot if self._role_of(m) == target_role
+                ]
+                if not matches:
+                    continue
+                idx = data.get("index")
+                if not isinstance(idx, int) or isinstance(idx, bool):
+                    idx = 0
+                if idx < 0:
+                    idx = len(matches) + idx
+                if idx < 0 or idx >= len(matches):
+                    continue
+                point = snapshot.index(matches[idx]) + (1 if at == "after" else 0)
+            elif mode == "regex" or (
+                not mode and (data.get("pattern") or data.get("regex"))
+            ):
+                rx = self._inject_regex(entry)
+                if rx is None:
+                    continue
+                match_index = None
+                for index, message in enumerate(snapshot):
+                    text = getattr(message, "content", "") or ""
+                    if isinstance(text, str) and rx.search(text):
+                        match_index = index
+                        break
+                if match_index is None:
+                    continue
+                point = match_index + (1 if at == "after" else 0)
+            else:
+                continue
+            size = len(content.encode("utf-8"))
+            if total + size > 64 * 1024:
+                logger.warning("@INJECT 条目总长超过 64KB，后续条目已忽略")
+                break
+            total += size
+            self._injected_once.add(key)
+            points.append((point, int(entry.get("order") or 0), seq, role, content))
+            seq += 1
+        points.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+        for point, _order, _seq, role, content in points:
+            index = max(0, min(len(out), point))
+            out.insert(index, self._new_message(role, content))
+        return out
+
     # ---------- apply / finalize ----------
 
     async def apply(
@@ -495,6 +946,7 @@ class PromptTemplateBridge:
     ) -> List[Any]:
         """把消息里的模板单元格渲染并拼回；无模板时原样返回。"""
         cells = self._collect(messages)
+        meta = self._prepare_special(cells)
         if cells:
             await self._prepare(cells, macro_render)
         out: List[Any] = []
@@ -513,6 +965,18 @@ class PromptTemplateBridge:
                 # 理论上 _prepare 已覆盖；防御性中止，绝不发源码
                 raise TemplatePromptError("模板单元格未渲染")
             out.append(replace(message, content=rendered))
+        generated: List[tuple] = []
+        injected: List[tuple] = []
+        for kind, entry, content_id, cond_id in meta:
+            value = self._entry_content(entry, content_id, cond_id)
+            if value is None or value == "":
+                continue
+            if kind == "generate":
+                generated.append((entry, value))
+            else:
+                injected.append((entry, value))
+        out = self._insert_generated(out, generated)
+        out = self._apply_inject(out, injected)
         return out
 
     def finalize(self) -> None:

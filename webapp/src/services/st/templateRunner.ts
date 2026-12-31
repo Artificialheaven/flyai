@@ -76,7 +76,11 @@ const MAX_CELLS = 500
 /* eslint-disable no-new-func */
 const sandboxMain = () => {
   type Dict = Record<string, unknown>
-  type RenderFn = (template: string, context: Dict) => Promise<string>
+  type RenderFn = (
+    template: string,
+    context: Dict,
+    options?: { withContextDisabled?: boolean }
+  ) => Promise<string>
   type RunnerContext = {
     phoneMainline?: unknown
     scopes?: { message?: unknown; local?: unknown; global?: unknown; cache?: unknown; initial?: unknown }
@@ -1328,7 +1332,24 @@ const sandboxMain = () => {
       const extra = isPlainObject(data) ? data : {}
       const ctx = makeContext(extra, options)
       currentContext = ctx
-      return await runtime.render(text, ctx)
+      let features: Dict | null = null
+      try {
+        const ejsTemplate = (globalThis as any).EjsTemplate
+        if (ejsTemplate && typeof ejsTemplate.getFeatures === 'function') {
+          features = ejsTemplate.getFeatures()
+        }
+      } catch {
+        features = null
+      }
+      const withContextDisabled =
+        ctx.with_context_disabled === true ||
+        (options as Dict | undefined)?.with_context_disabled === true ||
+        features?.with_context_disabled === true
+      return await runtime.render(
+        text,
+        ctx,
+        withContextDisabled ? { withContextDisabled: true } : undefined
+      )
     } finally {
       evalDepth -= 1
       currentContext = previous
@@ -1938,6 +1959,20 @@ const sandboxMain = () => {
   // 上游模板自带 lodash/faker；不注入会让 `_.get(...)` 直接 ReferenceError。
   // 这里提供常用子集（不是完整实现，覆盖模板里的读取/遍历场景）。
   type ListIter = (item: unknown, index: number, list: unknown[]) => unknown
+  const iteratee = (fn: unknown): ((value: unknown) => unknown) => {
+    if (typeof fn === 'function') {return fn as (value: unknown) => unknown}
+    if (typeof fn === 'string' || Array.isArray(fn)) {
+      return (value: unknown) => {
+        let cur: unknown = value
+        for (const key of toPath(fn) || []) {
+          if (cur == null) {return undefined}
+          cur = (cur as Dict)[key]
+        }
+        return cur
+      }
+    }
+    return (value: unknown) => value
+  }
   const lodashShim = {
     get: (obj: unknown, path: unknown, def?: unknown): unknown => {
       const pathParts = toPath(path) || []
@@ -1983,6 +2018,304 @@ const sandboxMain = () => {
       }
       return target
     },
+    assign: (target: Dict, ...sources: unknown[]): Dict => {
+      for (const src of sources) {
+        if (!src || typeof src !== 'object') {continue}
+        Object.assign(target, src)
+      }
+      return target
+    },
+    defaults: (target: Dict, ...sources: unknown[]): Dict => {
+      for (const src of sources) {
+        if (!src || typeof src !== 'object') {continue}
+        for (const key of Object.keys(src)) {
+          if (target[key] === undefined) {target[key] = (src as Dict)[key]}
+        }
+      }
+      return target
+    },
+    unset: (obj: unknown, path: unknown): boolean => {
+      const parts = toPath(path) || []
+      if (!parts.length || obj == null || typeof obj !== 'object') {return true}
+      let cur: unknown = obj
+      for (let i = 0; i < parts.length - 1; i++) {
+        if (cur == null || typeof cur !== 'object') {return true}
+        cur = (cur as Dict)[parts[i]]
+      }
+      if (cur && typeof cur === 'object') {
+        const last = parts[parts.length - 1]
+        if (Array.isArray(cur)) {
+          const idx = Number(last)
+          if (Number.isInteger(idx)) {cur.splice(idx, 1)}
+        } else {
+          delete (cur as Dict)[last]
+        }
+      }
+      return true
+    },
+    pick: (obj: unknown, ...args: unknown[]): Dict => {
+      const out: Dict = {}
+      if (!obj || typeof obj !== 'object') {return out}
+      const keys = args.length === 1 && Array.isArray(args[0])
+        ? args[0]
+        : args
+      for (const key of keys as unknown[]) {
+        const parts = toPath(key) || []
+        if (!parts.length || !hasPath(obj, parts)) {continue}
+        let value: unknown = obj
+        for (const part of parts) {
+          value = value == null ? undefined : (value as Dict)[part]
+        }
+        setPath(out, parts, value)
+      }
+      return out
+    },
+    omit: (obj: unknown, ...args: unknown[]): Dict => {
+      if (!obj || typeof obj !== 'object') {return {}}
+      const out: Dict = {...(obj as Dict)}
+      const keys = args.length === 1 && Array.isArray(args[0]) ? args[0] : args
+      for (const key of keys as unknown[]) {
+        for (const part of toPath(key) || []) {
+          delete out[part]
+        }
+        if (typeof key === 'string') {delete out[key]}
+      }
+      return out
+    },
+    mapValues: (obj: unknown, fn: unknown): Dict => {
+      const out: Dict = {}
+      if (!obj || typeof obj !== 'object') {return out}
+      const call = iteratee(fn)
+      for (const key of Object.keys(obj)) {
+        out[key] = call((obj as Dict)[key])
+      }
+      return out
+    },
+    mapKeys: (obj: unknown, fn: unknown): Dict => {
+      const out: Dict = {}
+      if (!obj || typeof obj !== 'object') {return out}
+      const call = iteratee(fn)
+      for (const key of Object.keys(obj)) {
+        out[String(call((obj as Dict)[key]))] = (obj as Dict)[key]
+      }
+      return out
+    },
+    keyBy: (list: unknown, fn: unknown): Dict => {
+      const out: Dict = {}
+      if (!Array.isArray(list)) {return out}
+      const call = iteratee(fn)
+      for (const item of list) {
+        out[String(call(item))] = item
+      }
+      return out
+    },
+    groupBy: (list: unknown, fn: unknown): Dict => {
+      const out: Dict = {}
+      if (!Array.isArray(list)) {return out}
+      const call = iteratee(fn)
+      for (const item of list) {
+        const key = String(call(item))
+        const bucket = out[key]
+        if (Array.isArray(bucket)) {bucket.push(item)}
+        else {out[key] = [item]}
+      }
+      return out
+    },
+    countBy: (list: unknown, fn: unknown): Dict => {
+      const out: Dict = {}
+      if (!Array.isArray(list)) {return out}
+      const call = iteratee(fn)
+      for (const item of list) {
+        const key = String(call(item))
+        out[key] = (Number(out[key]) || 0) + 1
+      }
+      return out
+    },
+    fromPairs: (pairs: unknown): Dict => {
+      const out: Dict = {}
+      if (!Array.isArray(pairs)) {return out}
+      for (const pair of pairs) {
+        if (Array.isArray(pair) && pair.length >= 2) {out[String(pair[0])] = pair[1]}
+      }
+      return out
+    },
+    toPairs: (obj: unknown): unknown[] =>
+      obj && typeof obj === 'object'
+        ? Object.entries(obj as Dict).map(([key, value]) => [key, value])
+        : [],
+    invert: (obj: unknown): Dict => {
+      const out: Dict = {}
+      if (!obj || typeof obj !== 'object') {return out}
+      for (const [key, value] of Object.entries(obj as Dict)) {
+        out[String(value)] = key
+      }
+      return out
+    },
+    some: (list: unknown, fn?: unknown): boolean => {
+      const items = Array.isArray(list) ? list : []
+      const call = iteratee(fn)
+      return items.some((item) => (fn === undefined ? Boolean(item) : Boolean(call(item))))
+    },
+    every: (list: unknown, fn?: unknown): boolean => {
+      const items = Array.isArray(list) ? list : []
+      const call = iteratee(fn)
+      return items.every((item) => Boolean(call(item)))
+    },
+    reduce: (list: unknown, fn: unknown, seed?: unknown): unknown => {
+      const items = Array.isArray(list) ? list : []
+      if (typeof fn !== 'function') {return seed}
+      if (seed === undefined) {
+        return items.reduce((acc, item, index) => (fn as (...a: unknown[]) => unknown)(acc, item, index, items))
+      }
+      return items.reduce((acc, item, index) => (fn as (...a: unknown[]) => unknown)(acc, item, index, items), seed)
+    },
+    findIndex: (list: unknown, fn: unknown): number => {
+      const items = Array.isArray(list) ? list : []
+      const call = iteratee(fn)
+      return items.findIndex((item) => Boolean(call(item)))
+    },
+    includes: (collection: unknown, value: unknown): boolean => {
+      if (typeof collection === 'string') {return collection.includes(String(value))}
+      return Array.isArray(collection) && collection.includes(value)
+    },
+    size: (value: unknown): number => {
+      if (value == null) {return 0}
+      if (typeof value === 'string' || Array.isArray(value)) {return value.length}
+      if (typeof value === 'object') {return Object.keys(value).length}
+      return 0
+    },
+    sum: (list: unknown): number =>
+      Array.isArray(list)
+        ? list.reduce((acc, item) => acc + (Number(item) || 0), 0)
+        : 0,
+    sumBy: (list: unknown, fn: unknown): number => {
+      if (!Array.isArray(list)) {return 0}
+      const call = iteratee(fn)
+      return list.reduce((acc, item) => acc + (Number(call(item)) || 0), 0)
+    },
+    min: (list: unknown): unknown => {
+      if (!Array.isArray(list) || !list.length) {return undefined}
+      return list.reduce((a, b) => (Number(a) <= Number(b) ? a : b))
+    },
+    max: (list: unknown): unknown => {
+      if (!Array.isArray(list) || !list.length) {return undefined}
+      return list.reduce((a, b) => (Number(a) >= Number(b) ? a : b))
+    },
+    sortBy: (list: unknown, fn: unknown): unknown[] => {
+      if (!Array.isArray(list)) {return []}
+      const call = iteratee(fn)
+      return list
+        .map((item, index) => ({item, key: call(item), index}))
+        .sort((a, b) => {
+          if (a.key === b.key) {return a.index - b.index}
+          return a.key == null ? -1 : b.key == null ? 1 : a.key < b.key ? -1 : 1
+        })
+        .map((entry) => entry.item)
+    },
+    uniq: (list: unknown): unknown[] =>
+      Array.isArray(list) ? Array.from(new Set(list)) : [],
+    uniqBy: (list: unknown, fn: unknown): unknown[] => {
+      if (!Array.isArray(list)) {return []}
+      const call = iteratee(fn)
+      const seen = new Set<string>()
+      const out: unknown[] = []
+      for (const item of list) {
+        const key = JSON.stringify(call(item))
+        if (seen.has(key)) {continue}
+        seen.add(key)
+        out.push(item)
+      }
+      return out
+    },
+    flatten: (list: unknown): unknown[] =>
+      Array.isArray(list)
+        ? list.reduce<unknown[]>((acc, item) => acc.concat(Array.isArray(item) ? item : [item]), [])
+        : [],
+    flattenDeep: (list: unknown): unknown[] => {
+      const walk = (items: unknown[]): unknown[] =>
+        items.reduce<unknown[]>(
+          (acc, item) => acc.concat(Array.isArray(item) ? walk(item) : [item]),
+          []
+        )
+      return Array.isArray(list) ? walk(list) : []
+    },
+    compact: (list: unknown): unknown[] =>
+      Array.isArray(list) ? list.filter(Boolean) : [],
+    chunk: (list: unknown, size: number): unknown[] => {
+      if (!Array.isArray(list)) {return []}
+      const width = Math.max(1, Math.floor(Number(size) || 1))
+      const out: unknown[] = []
+      for (let i = 0; i < list.length; i += width) {out.push(list.slice(i, i + width))}
+      return out
+    },
+    head: (list: unknown): unknown => (Array.isArray(list) ? list[0] : undefined),
+    first: (list: unknown): unknown => (Array.isArray(list) ? list[0] : undefined),
+    last: (list: unknown): unknown =>
+      Array.isArray(list) && list.length ? list[list.length - 1] : undefined,
+    nth: (list: unknown, index: number): unknown => {
+      if (!Array.isArray(list)) {return undefined}
+      const idx = Number(index) < 0 ? list.length + Number(index) : Number(index)
+      return list[idx]
+    },
+    take: (list: unknown, count = 1): unknown[] =>
+      Array.isArray(list) ? list.slice(0, Math.max(0, Number(count) || 0)) : [],
+    drop: (list: unknown, count = 1): unknown[] =>
+      Array.isArray(list) ? list.slice(Math.max(0, Number(count) || 0)) : [],
+    join: (list: unknown, separator = ','): string =>
+      Array.isArray(list) ? list.join(String(separator)) : '',
+    split: (text: unknown, separator?: unknown, limit?: number): string[] => {
+      const parts = separator == null
+        ? String(text ?? '').split('')
+        : String(text ?? '').split(String(separator))
+      return limit == null ? parts : parts.slice(0, Number(limit))
+    },
+    trim: (text: unknown): string => String(text ?? '').trim(),
+    toLower: (text: unknown): string => String(text ?? '').toLowerCase(),
+    toUpper: (text: unknown): string => String(text ?? '').toUpperCase(),
+    startsWith: (text: unknown, target: unknown): boolean =>
+      String(text ?? '').startsWith(String(target ?? '')),
+    endsWith: (text: unknown, target: unknown): boolean =>
+      String(text ?? '').endsWith(String(target ?? '')),
+    isString: (value: unknown): value is string => typeof value === 'string',
+    isNumber: (value: unknown): value is number => typeof value === 'number',
+    isBoolean: (value: unknown): value is boolean => typeof value === 'boolean',
+    isNil: (value: unknown): boolean => value == null,
+    isNull: (value: unknown): boolean => value === null,
+    isUndefined: (value: unknown): boolean => value === undefined,
+    isFunction: (value: unknown): boolean => typeof value === 'function',
+    isPlainObject,
+    eq: (a: unknown, b: unknown): boolean => a === b || (a !== a && b !== b),
+    random: (lower = 0, upper = 1, floating = false): number => {
+      const lo = Number(lower) || 0
+      const hi = upper === undefined || upper === 1 ? (upper ?? 1) : Number(upper)
+      if (floating) {return lo + Math.random() * (hi - lo)}
+      return Math.floor(lo + Math.random() * (hi - lo + 1))
+    },
+    clamp: (number: number, lower: number, upper: number): number =>
+      Math.min(Math.max(Number(number), Number(lower)), Number(upper)),
+    round: (number: number, precision = 0): number => {
+      const factor = Math.pow(10, Number(precision) || 0)
+      return Math.round(Number(number) * factor) / factor
+    },
+    range: (start: number, end?: number, step = 1): number[] => {
+      const from = end === undefined ? 0 : Number(start)
+      const to = end === undefined ? Number(start) : Number(end)
+      const stepValue = Number(step) || 1
+      const out: number[] = []
+      if (stepValue > 0) {for (let i = from; i < to; i += stepValue) {out.push(i)}}
+      else {for (let i = from; i > to; i += stepValue) {out.push(i)}}
+      return out
+    },
+    times: (count: number, fn?: unknown): unknown[] => {
+      const n = Math.max(0, Math.floor(Number(count) || 0))
+      const items = Array.from({length: n}, (_, index) => index)
+      if (typeof fn === 'function') {
+        return items.map((index) => (fn as (i: number) => unknown)(index))
+      }
+      return items
+    },
+    toString: (value: unknown): string => (value == null ? '' : String(value)),
+    noop: (): void => undefined,
   }
 
   const fakerShim = {
@@ -1996,14 +2329,76 @@ const sandboxMain = () => {
       lastName: () => '小雨',
       fullName: () => '林小雨',
     },
-    location: { city: () => '滨莲市', streetAddress: () => '中央区 1 号' },
-    lorem: { word: () => '风', words: () => '风 雨 夜', sentence: () => '夜色渐深。' },
+    random: {
+      arrayElement: (list: unknown[]) =>
+        Array.isArray(list) && list.length
+          ? list[Math.floor(Math.random() * list.length)]
+          : undefined,
+      arrayElements: (list: unknown[], opts?: { min?: number; max?: number }) => {
+        if (!Array.isArray(list)) {return []}
+        const min = Math.max(0, Number(opts?.min) || 0)
+        const max = Math.max(min, Number(opts?.max) || list.length)
+        const count = Math.min(
+          list.length,
+          min + Math.floor(Math.random() * (max - min + 1))
+        )
+        return [...list].sort(() => Math.random() - 0.5).slice(0, count)
+      },
+    },
+    helpers: {
+      arrayElement: (list: unknown[]) =>
+        Array.isArray(list) && list.length
+          ? list[Math.floor(Math.random() * list.length)]
+          : undefined,
+      shuffle: <T>(list: T[]): T[] =>
+        Array.isArray(list) ? [...list].sort(() => Math.random() - 0.5) : [],
+    },
+    internet: {
+      email: () => 'user' + Math.floor(Math.random() * 10000) + '@example.com',
+      userName: () => 'user_' + Math.floor(Math.random() * 10000),
+      url: () => 'https://example.com/' + Math.floor(Math.random() * 1000),
+      domainName: () => 'example.com',
+    },
+    phone: {
+      number: () => '13' + Math.floor(100000000 + Math.random() * 899999999),
+    },
+    company: {
+      name: () => '星河科技有限公司',
+      catchPhrase: () => '让想象落地',
+    },
+    date: {
+      recent: (days = 1) => new Date(Date.now() - Math.random() * days * 86400000),
+      soon: (days = 1) => new Date(Date.now() + Math.random() * days * 86400000),
+      past: (years = 1) => new Date(Date.now() - Math.random() * years * 365 * 86400000),
+      future: (years = 1) => new Date(Date.now() + Math.random() * years * 365 * 86400000),
+      between: (from: Date | string, to: Date | string) => {
+        const start = new Date(from).getTime()
+        const end = new Date(to).getTime()
+        return new Date(start + Math.random() * Math.max(0, end - start))
+      },
+      month: () => String(1 + Math.floor(Math.random() * 12)).padStart(2, '0'),
+      weekday: () => ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'][Math.floor(Math.random() * 7)],
+    },
+    datatype: {
+      boolean: () => Math.random() < 0.5,
+      number: (opts?: { min?: number; max?: number }) => {
+        const min = Number(opts?.min) || 0
+        const max = Number(opts?.max) || 100
+        return min + Math.random() * (max - min)
+      },
+    },
     number: {
       int: (opts?: { min?: unknown; max?: unknown }) => {
         const min = Number(opts && opts.min) || 0
         const max = Number(opts && opts.max)
         const top = Number.isFinite(max) && max > min ? max : min + 100
         return Math.floor(min + Math.random() * (top - min))
+      },
+      float: (opts?: { min?: number; max?: number; fractionDigits?: number }) => {
+        const min = Number(opts?.min) || 0
+        const max = Number(opts?.max) || 1
+        const digits = Number(opts?.fractionDigits) || 2
+        return Number((min + Math.random() * (max - min)).toFixed(Math.max(0, digits)))
       },
     },
     string: {
@@ -2012,12 +2407,66 @@ const sandboxMain = () => {
           const r = (Math.random() * 16) | 0
           return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16)
         }),
+      alphanumeric: (length = 10) => {
+        const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+        return Array.from({length: Math.max(0, Number(length) || 0)}, () =>
+          chars[Math.floor(Math.random() * chars.length)]
+        ).join('')
+      },
+      alpha: (length = 10) => {
+        const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
+        return Array.from({length: Math.max(0, Number(length) || 0)}, () =>
+          chars[Math.floor(Math.random() * chars.length)]
+        ).join('')
+      },
+      numeric: (length = 10) => {
+        let out = ''
+        const n = Math.max(0, Number(length) || 0)
+        for (let i = 0; i < n; i++) {out += String(Math.floor(Math.random() * 10))}
+        return out
+      },
     },
-    random: {
-      arrayElement: (list: unknown[]) =>
-        Array.isArray(list) && list.length
-          ? list[Math.floor(Math.random() * list.length)]
-          : undefined,
+    lorem: {
+      word: () => ['风', '雨', '夜', '光', '影', '梦', '雪', '花'][Math.floor(Math.random() * 8)],
+      words: (count = 3) => {
+        const words = ['风', '雨', '夜', '光', '影', '梦', '雪', '花']
+        return Array.from({length: Math.max(0, Number(count) || 0)}, () =>
+          words[Math.floor(Math.random() * words.length)]
+        ).join(' ')
+      },
+      sentence: () => '夜色渐深，风从远方的山谷吹来。',
+      sentences: (count = 2) =>
+        Array.from({length: Math.max(0, Number(count) || 0)}, () =>
+          '夜色渐深，风从远方的山谷吹来。'
+        ).join(' '),
+      paragraph: () => '夜色渐深，风从远方的山谷吹来。窗外的灯火一盏盏亮起，像散落的星辰。',
+      paragraphs: (count = 2) =>
+        Array.from({length: Math.max(0, Number(count) || 0)}, () =>
+          '夜色渐深，风从远方的山谷吹来。窗外的灯火一盏盏亮起，像散落的星辰。'
+        ).join('\n\n'),
+    },
+    location: {
+      city: () => '滨莲市',
+      streetAddress: () => '中央区 1 号',
+      state: () => '临海州',
+      country: () => '中国',
+      zipCode: () => '100000',
+    },
+    address: {
+      city: () => '滨莲市',
+      streetAddress: () => '中央区 1 号',
+      state: () => '临海州',
+      country: () => '中国',
+      zipCode: () => '100000',
+    },
+    color: {
+      human: () => ['红色', '蓝色', '绿色', '金色', '紫色', '白色'][Math.floor(Math.random() * 6)],
+      rgb: () =>
+        'rgb(' + [0, 0, 0].map(() => Math.floor(Math.random() * 256)).join(',') + ')',
+    },
+    music: {
+      genre: () => '古典',
+      songName: () => '夜曲',
     },
   }
 
