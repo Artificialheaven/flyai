@@ -131,7 +131,7 @@ def entry_special_marker(entry: LoreEntry) -> bool:
         if not line.startswith("@@"):
             break
         lowered = line.lower()
-        if lowered.startswith(("@@generate", "@@render", "@@inject")):
+        if lowered.startswith(("@@generate", "@@render", "@@inject", "@@preprocessing")):
             return True
     return False
 

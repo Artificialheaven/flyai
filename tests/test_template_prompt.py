@@ -678,3 +678,32 @@ def test_context_includes_char_data_worldbook_and_preset(tmp_path):
         return await task
 
     _run(scenario())
+
+
+def test_preprocessing_entry_runs_before_prompt(tmp_path):
+    from flyai.lore.models import Character, LoreEntry
+
+    character = Character(
+        name="预处理卡",
+        table=[
+            LoreEntry(
+                title="[mvu_plot] 控制器",
+                content="@@preprocessing\n<% '控制器输出' %>",
+                constant=True,
+                position="system",
+            ),
+        ],
+    )
+    session = _session()
+    run = ChatRun("r3", "u1", "s1")
+    bridge = _bridge(tmp_path, session, run, char=character, world={})
+
+    async def scenario():
+        task = asyncio.ensure_future(bridge.apply([_src("S")]))
+        payload = await _wait_event(run, "template_prepare")
+        cells = {cell["id"]: "控制器输出" for cell in payload["cells"]}
+        _commit(run, payload, cells)
+        return await task
+
+    out = _run(scenario())
+    assert [m.content for m in out] == ["S", "控制器输出"]

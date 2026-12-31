@@ -27,6 +27,7 @@ from ..template.markers import (
     collect_entries,
     collect_generate_entries,
     collect_inject_entries,
+    collect_preprocessing_entries,
     collect_initial_variables,
 )
 from ..template.output import contains_template, strip_template_markers
@@ -368,7 +369,7 @@ class PromptTemplateBridge:
         return copy.deepcopy(self._parsed_entries_cache)
 
     def special_entries(self) -> tuple:
-        """``[GENERATE]`` 与 ``@INJECT`` 条目（按各自规则排序）。"""
+        """``[GENERATE]``、``@INJECT`` 与 ``@@preprocessing`` 条目。"""
         if self._special_cache is None:
             tables = self._entry_tables()
             try:
@@ -381,7 +382,12 @@ class PromptTemplateBridge:
             except Exception:
                 logger.exception("解析 @INJECT 条目失败")
                 inject = []
-            self._special_cache = (generate, inject)
+            try:
+                preprocessing = collect_preprocessing_entries(tables)
+            except Exception:
+                logger.exception("解析 @@preprocessing 条目失败")
+                preprocessing = []
+            self._special_cache = (generate, inject, preprocessing)
         return self._special_cache
 
     def initial_variables(self) -> Dict[str, Any]:
@@ -700,10 +706,14 @@ class PromptTemplateBridge:
         cells: List[Dict[str, Any]],
     ) -> List[tuple]:
         """把 [GENERATE]/@INJECT 条目的条件与模板加入本轮单元格。"""
-        generate, inject = self.special_entries()
+        generate, inject, preprocessing = self.special_entries()
         seen = {c["id"] for c in cells}
         meta: List[tuple] = []
-        for kind, entries in (("generate", generate), ("inject", inject)):
+        for kind, entries in (
+            ("generate", generate),
+            ("inject", inject),
+            ("preprocessing", preprocessing),
+        ):
             for entry in entries:
                 if not entry.get("valid", True):
                     continue
@@ -967,14 +977,27 @@ class PromptTemplateBridge:
             out.append(replace(message, content=rendered))
         generated: List[tuple] = []
         injected: List[tuple] = []
+        preprocessing: List[tuple] = []
         for kind, entry, content_id, cond_id in meta:
             value = self._entry_content(entry, content_id, cond_id)
             if value is None or value == "":
                 continue
             if kind == "generate":
                 generated.append((entry, value))
-            else:
+            elif kind == "inject":
                 injected.append((entry, value))
+            else:
+                preprocessing.append((entry, value))
+        if preprocessing:
+            pre: List[Any] = []
+            for entry, value in preprocessing:
+                role = self._role_of(entry)
+                if role not in ("system", "user", "assistant"):
+                    role = "system"
+                pre.append(self._new_message(role, value))
+            # 预处理条目在触发判断前执行：其结果放在系统提示之后、其它消息之前。
+            insert_at = 1 if out and getattr(out[0], "role", "") == "system" else 0
+            out[insert_at:insert_at] = pre
         out = self._insert_generated(out, generated)
         out = self._apply_inject(out, injected)
         return out

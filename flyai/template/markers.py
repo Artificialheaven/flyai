@@ -796,6 +796,40 @@ def collect_inject_entries(items: Any) -> List[Dict[str, Any]]:
     return [item[3] for item in found]
 
 
+def collect_preprocessing_entries(items: Any) -> List[Dict[str, Any]]:
+    """收集 ``@@preprocessing`` 条目，按 (order, idx) 排序。
+
+    这类条目在触发判断之前执行模板，其输出可作为后续激活/注入的数据源。
+    返回字段与 ``collect_generate_entries`` 基本一致，便于统一处理。
+    """
+    found: List[Tuple[int, int, Dict[str, Any]]] = []
+    for idx, parsed in enumerate(collect_entries(items)):
+        names = parsed.get("decorator_names") or []
+        if "preprocessing" not in names:
+            continue
+        found.append((int(parsed.get("order", 100)), idx, {
+            "title": parsed.get("title", ""),
+            "title_plain": parsed.get("title_plain", ""),
+            "category": "preprocessing",
+            "mode": "preprocessing",
+            "position": "before",
+            "index": None,
+            "regex": False,
+            "pattern": "",
+            "flags": "",
+            "order": parsed.get("order", 100),
+            "uid": parsed.get("uid"),
+            "content": parsed.get("processed_body", ""),
+            "template": parsed.get("processed_body", ""),
+            "decorators": list(names),
+            "condition": parsed.get("condition"),
+            "private": bool(parsed.get("private")),
+            "generate": parsed.get("generate"),
+        }))
+    found.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in found]
+
+
 # 兼容别名（上游文档/调用方可能使用不同命名）
 parse_inject_line = parse_inject
 parse_inject_marker = parse_inject

@@ -40,6 +40,8 @@ export const CARD_CHARACTER_FIELDS = [
   'post_history_instructions',
   'first_mes',
   'alternate_greetings',
+  // 卡内 EJS/脚本会读取角色扩展（例如 fos_atlas 图集、tavern_helper 数据）
+  'extensions',
 ] as const
 
 /** 生成下发给卡片的角色白名单字段快照；缺省字段不出现 */

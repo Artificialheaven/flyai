@@ -2372,7 +2372,34 @@ const buildShim = ({
     }
   } catch (e) {}
   window.SillyTavern = window.SillyTavern || {};
+  window.getCharData = function(){
+    var sourceExtensions = (CHARACTER_FIELDS.extensions && typeof CHARACTER_FIELDS.extensions === 'object')
+      ? CHARACTER_FIELDS.extensions
+      : CHARACTER.extensions;
+    var extensions = (sourceExtensions && typeof sourceExtensions === 'object')
+      ? clone(sourceExtensions)
+      : {};
+    return {
+      name: CHARACTER.name,
+      avatar: CHARACTER.avatar,
+      description: CHARACTER.description,
+      extensions: extensions,
+      data: {
+        name: CHARACTER.name,
+        avatar: CHARACTER.avatar,
+        description: CHARACTER.description,
+        extensions: extensions
+      }
+    };
+  };
   window.SillyTavern.getContext = function(){
+    var sourceExtensions = (CHARACTER_FIELDS.extensions && typeof CHARACTER_FIELDS.extensions === 'object')
+      ? CHARACTER_FIELDS.extensions
+      : CHARACTER.extensions;
+    var charExtensions = (sourceExtensions && typeof sourceExtensions === 'object')
+      ? clone(sourceExtensions)
+      : {};
+    if (!charExtensions.tavern_helper) charExtensions.tavern_helper = { scripts: [] };
     return {
       characters: [{
         name: CHARACTER.name,
@@ -2382,7 +2409,7 @@ const buildShim = ({
           name: CHARACTER.name,
           avatar: CHARACTER.avatar,
           description: CHARACTER.description,
-          extensions: { tavern_helper: { scripts: [] } }
+          extensions: charExtensions
         }
       }],
       characterId: 0,
@@ -2777,6 +2804,7 @@ const buildShim = ({
   helper.getCurrentCharacterId = function(){ return CHARACTER.avatar || CHARACTER.name; };
   helper.getChatWorldbookName = window.getChatWorldbookName;
   helper.getCharacter = function(){ return clone(CHARACTER); };
+  helper.getCharData = function(){ return window.getCharData(); };
   helper.getScriptId = function(){ return ''; };
   helper.getPresetNames = function(){ return []; };
   helper.triggerSlash = function(){ return window.triggerSlash.apply(window, arguments); };

@@ -186,8 +186,9 @@ const PanelBody = ({
       editable: true,
       streaming: false,
       features: { actions: false, write: false, net: netEnabled },
+      writeContext: writeContext ?? null,
     }
-  }, [sessionId, netEnabled])
+  }, [sessionId, netEnabled, writeContext])
   const authorScripts = author?.enabled !== false ? author?.scripts ?? [] : []
   const hasAuthorScripts = authorScripts.length > 0
   // 没有占位符面板时，作者脚本本身就是一个面板：脚本会自己往文档里挂载

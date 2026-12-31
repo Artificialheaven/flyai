@@ -250,6 +250,8 @@ export const CardAppFrame = memo(function CardAppFrame({
 }) {
   const t = useTranslate()
   const host = useContext(CardAppHostContext)
+  // 首屏构建时注入写上下文，避免卡脚本在 postMessage 到达前读不到角色扩展/世界书。
+  const initialWriteContext = useRef(host?.writeContext ?? null).current
   const contextCharacter = useContext(CardAppCharacterContext)
   const contextChat = useContext(CardAppChatContext)
   const [height, setHeight] = useState(INITIAL_HEIGHT)
@@ -333,6 +335,7 @@ export const CardAppFrame = memo(function CardAppFrame({
       character: resolvedCharacter,
       chat: chatRef.current,
       capabilities: { actions: capActions, write: capWrite, net: capNet },
+      writeContext: initialWriteContext,
     })
   }, [html, externalMedia, reloadKey, resolvedCharacter, capActions, capWrite, capNet, globalVariables])
 
@@ -366,7 +369,7 @@ export const CardAppFrame = memo(function CardAppFrame({
 
   // 世界书/角色快照可能很大：只在能力开启且内容变化时补发，不随每次 token 更新重发。
   const writeCtxJson = useMemo(() => {
-    if (!host || !host.features.write) {
+    if (!host) {
       return ''
     }
     try {

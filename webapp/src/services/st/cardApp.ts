@@ -538,9 +538,13 @@ export const buildCardAppShim = (
   character?: CardAppCharacter | null,
   capabilities?: CardAppCapabilities | null,
   chat?: CardAppChat | null,
-  globalVariables?: Record<string, unknown> | null
+  globalVariables?: Record<string, unknown> | null,
+  writeContext?: CardAppWriteContext | null
 ): string => {
   const state = sanitizeCardAppVariables(variables)
+  const writeContextData = JSON.stringify(
+    writeContext && typeof writeContext === 'object' ? writeContext : {}
+  )
   const chatSeed = (Array.isArray(chat?.messages) ? chat.messages : [])
     .slice(-MAX_CARD_CHAT_MESSAGES)
     .map((item, index) => ({
@@ -667,12 +671,17 @@ export const buildCardAppShim = (
     });
   } catch (e) { hostProxy = window; }
   window.__FLYAI_HOST__ = hostProxy;
-  // 宿主下发的写入读侧快照；未收到前世界书与角色字段为空
-  var WORLD_NAME = '';
-  var WORLD_ENTRIES = [];
-  var CHARACTER_FIELDS = {};
+  // 宿主下发的写入读侧快照；优先用构建时注入的初始值，后续经 postMessage 更新。
+  var WRITE_CONTEXT = JSON.parse(${escapeForScript(writeContextData)});
+  var WORLD_NAME = WRITE_CONTEXT.worldbook && typeof WRITE_CONTEXT.worldbook.name === 'string'
+    ? WRITE_CONTEXT.worldbook.name : '';
+  var WORLD_ENTRIES = WRITE_CONTEXT.worldbook && Array.isArray(WRITE_CONTEXT.worldbook.entries)
+    ? WRITE_CONTEXT.worldbook.entries : [];
+  var CHARACTER_FIELDS = WRITE_CONTEXT.character && typeof WRITE_CONTEXT.character === 'object'
+    ? WRITE_CONTEXT.character : {};
   // 角色卡自带世界书名（CC extensions.world）；条目在 CHARACTER_FIELDS.table
-  var CHAR_WORLD_NAME = '';
+  var CHAR_WORLD_NAME = typeof WRITE_CONTEXT.characterWorldName === 'string'
+    ? WRITE_CONTEXT.characterWorldName : '';
   var MVU_EVENTS = {
     // 上游历史拼写是 initiailized，必须保持该常量值；旧本地值作为兼容别名继续广播。
     VARIABLE_INITIALIZED: 'mag_variable_initiailized',
@@ -1142,6 +1151,17 @@ export const buildCardAppShim = (
     CHARACTER_FIELDS = data.character && typeof data.character === 'object'
       ? clone(data.character)
       : {};
+    // ST_CONTEXT.characters 在脚本初始化时按当时的 CHARACTER_FIELDS 构造；
+    // 写上下文稍后才到，这里同步扩展字段，供 getContext().characters 读取。
+    try {
+      if (ST_CONTEXT && Array.isArray(ST_CONTEXT.characters) && ST_CONTEXT.characters[0]) {
+        var ext = (CHARACTER_FIELDS.extensions && typeof CHARACTER_FIELDS.extensions === 'object')
+          ? clone(CHARACTER_FIELDS.extensions)
+          : {};
+        ST_CONTEXT.characters[0].extensions = ext;
+        if (ST_CONTEXT.characters[0].data) ST_CONTEXT.characters[0].data.extensions = ext;
+      }
+    } catch (e) {}
     if (data.chatMetadata && typeof data.chatMetadata === 'object') {
       CHAT_METADATA = ensureChatIntegrity(clone(data.chatMetadata));
       syncChatMetadata();
@@ -1429,8 +1449,27 @@ export const buildCardAppShim = (
       avatar: CHAR_AVATAR,
       description: '',
       first_messages: [],
-      extensions: {},
+      extensions: (CHARACTER_FIELDS.extensions && typeof CHARACTER_FIELDS.extensions === 'object')
+        ? clone(CHARACTER_FIELDS.extensions)
+        : {},
     });
+  };
+  window.getCharData = function(){
+    var extensions = (CHARACTER_FIELDS.extensions && typeof CHARACTER_FIELDS.extensions === 'object')
+      ? clone(CHARACTER_FIELDS.extensions)
+      : {};
+    return {
+      name: CHAR_NAME,
+      avatar: CHAR_AVATAR,
+      description: '',
+      extensions: extensions,
+      data: {
+        name: CHAR_NAME,
+        avatar: CHAR_AVATAR,
+        description: '',
+        extensions: extensions
+      }
+    };
   };
   window.getPresetNames = function(){ return []; };
   window.getAllVariables = function(){
@@ -2923,7 +2962,18 @@ export const buildCardAppShim = (
             description: '',
             personality: '',
             scenario: '',
-            first_mes: ''
+            first_mes: '',
+            extensions: (CHARACTER_FIELDS.extensions && typeof CHARACTER_FIELDS.extensions === 'object')
+              ? clone(CHARACTER_FIELDS.extensions)
+              : {},
+            data: {
+              name: CHAR_NAME,
+              avatar: CHAR_AVATAR,
+              description: '',
+              extensions: (CHARACTER_FIELDS.extensions && typeof CHARACTER_FIELDS.extensions === 'object')
+                ? clone(CHARACTER_FIELDS.extensions)
+                : {}
+            }
           }]
         : [],
       characterId: 0,
@@ -2977,6 +3027,7 @@ export const buildCardAppShim = (
   helper.getCharacterNames = window.getCharacterNames;
   helper.getCharacterIds = window.getCharacterIds;
   helper.getCharacter = window.getCharacter;
+  helper.getCharData = window.getCharData;
   helper.getPresetNames = window.getPresetNames;
   helper.getChatWorldbookName = window.getChatWorldbookName;
   var HELPER_SHARED = [
@@ -3636,6 +3687,8 @@ export type CardAppDocOptions = {
   chat?: CardAppChat | null
   /** 用户授权能力；缺省全部关闭，保持只读 shim */
   capabilities?: CardAppCapabilities | null
+  /** 写入读侧快照（世界书/角色白名单字段）；构建时注入，避免首屏竞态 */
+  writeContext?: CardAppWriteContext | null
 }
 
 /**
@@ -3693,7 +3746,8 @@ export const buildCardAppDoc = (
       options.character,
       options.capabilities,
       options.chat,
-      options.globalVariables
+      options.globalVariables,
+      options.writeContext
     )}</script>` +
     inlineScript(ST_NATIVE_SNAPSHOT_SOURCE) +
     inlineScript(buildEjsTemplateSource()) +
